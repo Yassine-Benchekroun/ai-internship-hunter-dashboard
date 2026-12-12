@@ -4,6 +4,10 @@ Verified-first AI internship and research opportunity dashboard with opportunity
 
 The three independent backend workers, configuration, safety gates, current validation results, and deployment instructions are documented in [docs/recurring-schedules.md](docs/recurring-schedules.md). Recurrence remains disabled pending all three live validations. Gmail connection is deferred at the owner's request.
 
+## Tech stack
+
+JavaScript · TypeScript · Supabase (PostgreSQL, Edge Functions, Auth) · Deno · Node.js · GitHub Actions · GitHub Pages
+
 ## Local preview
 
 Run `node server.mjs` and open http://127.0.0.1:4173/.
