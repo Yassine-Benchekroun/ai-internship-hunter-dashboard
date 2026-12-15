@@ -49,6 +49,8 @@ jobs:
           SENDER_1_APP_PASSWORD: ${{ secrets.SENDER_1_APP_PASSWORD }}
           SENDER_2_ADDRESS: ${{ secrets.SENDER_2_ADDRESS }}
           SENDER_2_APP_PASSWORD: ${{ secrets.SENDER_2_APP_PASSWORD }}
+          SENDER_3_ADDRESS: ${{ secrets.SENDER_3_ADDRESS }}
+          SENDER_3_APP_PASSWORD: ${{ secrets.SENDER_3_APP_PASSWORD }}
         run: node scripts/send-due-emails.mjs
 
   daily-discovery:
