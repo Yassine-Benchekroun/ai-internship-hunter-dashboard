@@ -8,6 +8,10 @@ The three independent backend workers, configuration, safety gates, current vali
 
 Write emails or approve AI drafts, pick one of two dedicated sender accounts, attach a CV and choose the send time. A free GitHub Actions workflow (`.github/workflows/automation.yml`) sends due emails every 15 minutes and runs daily discovery. Setup steps: [docs/email-outbox.md](docs/email-outbox.md).
 
+## Invited members
+
+Only accounts the admin invites can use private data, the workers and AI model credits. Admins manage members, model access and monthly credit limits on the Members page. See [docs/invited-members.md](docs/invited-members.md).
+
 ## Tech stack
 
 JavaScript · TypeScript · Supabase (PostgreSQL, Edge Functions, Auth) · Deno · Node.js · GitHub Actions · GitHub Pages

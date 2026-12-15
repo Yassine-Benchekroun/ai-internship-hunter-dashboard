@@ -71,6 +71,8 @@ try {
   console.log('Disabled-by-default recurrence, three independent jobs, dependency order and bounded retries passed (pg_cron registration mocked).');
   await db.exec(await readFile('supabase/tests/scheduled_email_outbox.sql', 'utf8'));
   console.log('Scheduled email outbox ownership, sender limits and worker contracts passed.');
+  await db.exec(await readFile('supabase/tests/invited_members.sql', 'utf8'));
+  console.log('Invited members, admin controls and model credit limits passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;
