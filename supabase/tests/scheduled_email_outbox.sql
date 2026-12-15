@@ -86,3 +86,26 @@ begin
 end $$;
 
 rollback;
+
+-- Three sender slots are allowed; a fourth is rejected.
+begin;
+do $$
+declare v_owner uuid := '3a419f7d-36e0-43d5-aa39-156b3177b84a';
+begin
+  insert into public.email_sender_accounts(user_id, slot, email_address) values (v_owner, 3, 'apps3@example.org');
+  begin
+    insert into public.email_sender_accounts(user_id, slot, email_address) values (v_owner, 4, 'apps4@example.org');
+    raise exception 'fourth sender slot was accepted';
+  exception when check_violation then null;
+  end;
+  insert into public.scheduled_emails(user_id, sender_slot, recipient, subject, body, send_at)
+    values (v_owner, 3, 'lab@example.org', 'S', 'B', now() + interval '1 day');
+  begin
+    insert into public.scheduled_emails(user_id, sender_slot, recipient, subject, body, send_at)
+      values (v_owner, 4, 'lab@example.org', 'S', 'B', now());
+    raise exception 'scheduled email with slot 4 was accepted';
+  exception when check_violation then null;
+  end;
+end
+$$;
+rollback;
