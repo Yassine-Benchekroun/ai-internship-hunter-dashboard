@@ -18,3 +18,7 @@ verify_jwt = false
 
 [functions.discover-opportunities]
 verify_jwt = false
+
+# Admin-only invitations: gateway JWT check plus an admin membership check in the handler.
+[functions.admin-members]
+verify_jwt = true

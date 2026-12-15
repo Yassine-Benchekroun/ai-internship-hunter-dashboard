@@ -4,6 +4,10 @@ Verified-first AI internship and research opportunity dashboard with opportunity
 
 The three independent backend workers, configuration, safety gates, current validation results, and deployment instructions are documented in [docs/recurring-schedules.md](docs/recurring-schedules.md). Recurrence remains disabled pending all three live validations. Gmail connection is deferred at the owner's request.
 
+## Invited members
+
+Only accounts the admin invites can use private data, the workers and AI model credits. Admins manage members, model access and monthly credit limits on the Members page. See [docs/invited-members.md](docs/invited-members.md).
+
 ## Tech stack
 
 JavaScript · TypeScript · Supabase (PostgreSQL, Edge Functions, Auth) · Deno · Node.js · GitHub Actions · GitHub Pages

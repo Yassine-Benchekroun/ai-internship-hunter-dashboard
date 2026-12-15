@@ -11,11 +11,11 @@ const createClient = () => client;
 const Deno = { env: { get: name => environment[name] } };
 ${executable}`).toString('base64')}`);
 const environment = { SUPABASE_URL:'https://test.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'test-server-key' };
-function backend({valid=true,ticketUser=null}={}) {
+function backend({valid=true,ticketUser=null,invited=true}={}) {
   const calls=[];
   return { calls, auth:{getUser:async token=>{calls.push(['auth',token]);return valid?{data:{user:{id:'owner-id'}},error:null}:{data:{user:null},error:{}};}},
     from:table=>({ select:()=>({ eq:(key,id)=>({maybeSingle:async()=>{calls.push(['settings',id]);return {data:{user_id:id},error:null};}})}) }),
-    rpc:async(name,args)=>{calls.push([name,args]);return {data:ticketUser?{user_id:ticketUser}:null,error:null};} };
+    rpc:async(name,args)=>{calls.push([name,args]);if(name==='automation_member_access')return {data:{member:invited},error:null};return {data:ticketUser?{user_id:ticketUser}:null,error:null};} };
 }
 const request = (body={},headers={}) => new Request('https://test/schedule',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
 test('authenticated account derives only from validated token; user_id is always rejected', async()=>{
@@ -38,6 +38,11 @@ test('server tickets are scoped by endpoint type and never accept caller ownersh
   assert.equal(context.userId,'configured-owner');
   assert.equal(client.calls[0][1].p_schedule_type,'profile_sync');
   await assert.rejects(runtime.authorizeSchedule(request({}, {'x-schedule-ticket':'a'.repeat(64)})),/unauthorized/);
+});
+test('accounts not invited by the admin cannot run workers',async()=>{
+  const client=backend({invited:false});runtime.configure(client,environment);
+  await assert.rejects(runtime.authorizeSchedule(request({}, {Authorization:'Bearer session'}),'profile_sync'),/not_invited/);
+  assert.equal(client.calls.filter(c=>c[0]==='settings').length,0);
 });
 test('logs accept numeric counters and safe codes only',async()=>{
   const client=backend();runtime.configure(client,environment);
