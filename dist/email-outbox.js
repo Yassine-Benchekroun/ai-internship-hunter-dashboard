@@ -11,7 +11,7 @@
     : null;
   var BUCKET = 'application-files';
 
-  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], files: [], openSlots: [] };
+  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], files: [], openSlots: [], pending: false, retries: 0 };
 
   function h(v) { return esc(v); }
 
@@ -26,15 +26,28 @@
     var user = result && result.data && result.data.session && result.data.session.user;
     if (!user) return null;
     var allowed = typeof window.AIH_isOwnerSession === 'function' ? window.AIH_isOwnerSession(user) : user.id === window.AIH_OWNER_USER_ID;
-    return allowed ? user.id : null;
+    if (allowed) return user.id;
+    // Signed in, but the dashboard is still checking the invite. Try again
+    // shortly instead of showing "sign in" to a signed-in owner.
+    if (window.__AIH_MEMBERSHIP_ENFORCED && !window.__AIH_MEMBER_ACCESS) outbox.pending = true;
+    return null;
   }
 
   async function loadOutbox() {
     if (outbox.loading) return;
     outbox.loading = true; outbox.error = '';
     try {
+      outbox.pending = false;
       outbox.userId = await ownerId();
-      if (!outbox.userId) { outbox.loaded = true; return; }
+      if (!outbox.userId) {
+        if (outbox.pending && outbox.retries < 40) {
+          outbox.retries++;
+          setTimeout(function () { if (state.route === 'emails') loadOutbox(); }, 500);
+          return;
+        }
+        outbox.loaded = true; return;
+      }
+      outbox.retries = 0;
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
@@ -175,7 +188,9 @@
     var intro = pageIntro('Scheduled sending', 'Email Outbox', 'Write emails or approve AI drafts, choose the sender account and the exact time. You stay in control of every send.',
       '<button class="btn primary" onclick="AIH_outbox.compose({})">' + icon('plus') + ' New email</button>');
     if (!client) return intro + '<div class="notice">Cloud backend is not configured.</div>';
-    if (!outbox.loaded) { setTimeout(loadOutbox, 0); return intro + '<div class="empty-state">Loading outbox…</div>'; }
+    // The dashboard confirmed the owner after this page first loaded: reload.
+    if (outbox.loaded && !outbox.userId && window.__AIH_OWNER_SESSION) outbox.loaded = false;
+    if (!outbox.loaded) { if (!outbox.pending) setTimeout(loadOutbox, 0); return intro + '<div class="empty-state">Loading outbox…</div>'; }
     if (outbox.error) return intro + '<div class="notice">' + h(outbox.error) + '</div>';
     if (!outbox.userId) return intro + '<div class="notice">Sign in as the owner to manage scheduled emails.</div>';
     return intro + sendersHTML() + draftsHTML() + emailsHTML();
