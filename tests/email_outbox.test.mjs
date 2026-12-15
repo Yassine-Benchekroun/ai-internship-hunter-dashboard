@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { safeErrorCode, sendOne, senderConfig, supabaseHeaders } from '../scripts/send-due-emails.mjs';
+
+const OWNER = '3a419f7d-36e0-43d5-aa39-156b3177b84a';
+
+function fakeClient(tables, calls) {
+  const query = (table) => {
+    const q = {
+      _table: table,
+      select() { return q; }, order() { return q; }, limit() { return q; }, eq() { return q; },
+      then(resolve) { resolve({ data: tables[table] || [], error: null }); },
+      insert(row) { calls.push(['insert', table, row]); return Promise.resolve({ error: null }); },
+      update(row) { calls.push(['update', table, row]); return { eq: () => Promise.resolve({ error: null }) }; },
+      upsert(row, opts) { calls.push(['upsert', table, row, opts]); return Promise.resolve({ error: null }); },
+      delete() { calls.push(['delete', table]); return { eq: () => Promise.resolve({ error: null }) }; }
+    };
+    return q;
+  };
+  return {
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: OWNER } } } }),
+      onAuthStateChange() {}
+    },
+    from: query,
+    storage: { from: () => ({ list: async () => ({ data: [{ name: '11111111-1111-1111-1111-111111111111-CV.pdf' }], error: null }), upload: async () => ({ error: null }) }) }
+  };
+}
+
+async function loadUi(tables) {
+  const calls = [];
+  const elements = {};
+  const el = (id, value) => (elements[id] = { value, files: [] });
+  const context = {
+    console, setTimeout, Promise, Date, Set, Math, Number, String, crypto,
+    state: { route: 'emails', senderIdentityName: '' },
+    navItems: [{ id: 'overview' }, { id: 'application-history' }, { id: 'settings' }],
+    routeHTML: () => 'other',
+    pageIntro: (a, b, c, d) => `<h1>${b}</h1>${d}`,
+    esc: (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`),
+    icon: () => '', toast: (m) => calls.push(['toast', m]), modal: (...a) => calls.push(['modal', ...a]),
+    closeModal() {}, confirmModal() {}, render() {},
+    document: { getElementById: (id) => elements[id] || (id === 'content' ? { innerHTML: '' } : null) }
+  };
+  context.window = context;
+  context.AIH_OWNER_USER_ID = OWNER;
+  context.SUPABASE_CONFIG = { url: 'https://x.supabase.co', publishableKey: 'pk' };
+  context.supabase = { createClient: () => fakeClient(tables, calls) };
+  vm.createContext(context);
+  vm.runInContext(await readFile('dist/email-outbox.js', 'utf8'), context);
+  return { context, calls, el, elements };
+}
+
+test('outbox page is added to navigation and renders owner data safely', async () => {
+  const { context } = await loadUi({
+    email_sender_accounts: [{ slot: 1, email_address: 'apps1@example.org', daily_limit: 10 }],
+    scheduled_emails: [{ id: 'e1', sender_slot: 1, recipient: 'lab@example.org', subject: '<b>Hi</b>', status: 'failed', last_error: 'smtp_auth_failed', send_at: '2027-01-05T09:00:00Z' }],
+    email_drafts: [{ id: 'd1', recipient: 'prof@example.org', subject: 'Research internship', opportunity_records: { organization: 'Lab', position: 'Intern' } }]
+  });
+  assert.ok(context.navItems.some((i) => i.id === 'emails'));
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  const html = context.routeHTML();
+  assert.match(html, /Sender accounts/);
+  assert.match(html, /apps1@example.org/);
+  assert.match(html, /Review &amp; schedule/);
+  assert.match(html, /Sender login failed/);
+  assert.doesNotMatch(html, /<b>Hi<\/b>/, 'subjects are escaped');
+  assert.doesNotMatch(html, /password"\s/i, 'no password field in the page');
+  context.state.route = 'overview';
+  assert.equal(context.routeHTML(), 'other');
+});
+
+test('scheduling an AI draft saves a scheduled row for the chosen sender and time', async () => {
+  const { context, calls, el } = await loadUi({
+    email_sender_accounts: [{ slot: 1, email_address: 'apps1@example.org', daily_limit: 10 }, { slot: 2, email_address: 'apps2@example.org', daily_limit: 10 }],
+    scheduled_emails: [],
+    email_drafts: [{ id: 'd1', opportunity_id: 'o1', recipient: 'prof@example.org', subject: 'Research internship', body: 'Dear Professor', opportunity_records: {} }]
+  });
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  context.AIH_outbox.compose({ draftId: 'd1' });
+  el('outbox-to', 'prof@example.org'); el('outbox-subject', 'Research internship'); el('outbox-body', 'Dear Professor');
+  el('outbox-when', '2027-01-05T09:30'); el('outbox-from', '2'); el('outbox-file', `${OWNER}/11111111-1111-1111-1111-111111111111-CV.pdf`); el('outbox-upload', '');
+  await context.AIH_outbox.saveCompose();
+  const insert = calls.find((c) => c[0] === 'insert' && c[1] === 'scheduled_emails');
+  assert.ok(insert, 'row inserted');
+  const row = insert[2];
+  assert.equal(row.status, 'scheduled');
+  assert.equal(row.sender_slot, 2);
+  assert.equal(row.email_draft_id, 'd1');
+  assert.equal(row.opportunity_id, 'o1');
+  assert.equal(row.attachment_name, 'CV.pdf');
+  assert.equal(row.send_at, new Date('2027-01-05T09:30').toISOString());
+});
+
+test('sender accounts store addresses only, never passwords', async () => {
+  const { context, calls, el } = await loadUi({ email_sender_accounts: [], scheduled_emails: [], email_drafts: [] });
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  el('outbox-sender-1-email', 'apps1@example.org'); el('outbox-sender-1-name', 'Applicant'); el('outbox-sender-1-limit', '500');
+  await context.AIH_outbox.saveSender(1);
+  const upsert = calls.find((c) => c[0] === 'upsert');
+  assert.deepEqual(Object.keys(upsert[2]).sort(), ['daily_limit', 'display_name', 'email_address', 'enabled', 'slot', 'user_id']);
+  assert.equal(upsert[2].daily_limit, 100, 'limit is capped');
+});
+
+test('worker sends with the slot password and attaches the CV', async () => {
+  process.env.SENDER_1_APP_PASSWORD = 'test-app-password';
+  process.env.SENDER_1_ADDRESS = 'Apps1@example.org';
+  assert.deepEqual(await sendOne({ sender_slot: 1, sender_address: 'someone-else@example.org' }, {}), { ok: false, error: 'sender_not_authorized' });
+  const sent = [];
+  const result = await sendOne(
+    { sender_slot: 1, sender_address: 'apps1@example.org', sender_name: 'Applicant', recipient: 'lab@example.org', subject: 'S', body: 'B', attachment_path: 'u/cv.pdf', attachment_name: 'CV.pdf' },
+    {
+      transportFor: (address, config) => { assert.equal(config.password, 'test-app-password'); assert.equal(config.host, 'smtp.gmail.com'); return { sendMail: async (m) => { sent.push(m); return { messageId: 'm1' }; } }; },
+      download: async () => Buffer.from('%PDF')
+    });
+  assert.deepEqual(result, { ok: true, messageId: 'm1' });
+  assert.equal(sent[0].attachments[0].filename, 'CV.pdf');
+  delete process.env.SENDER_1_APP_PASSWORD;
+  delete process.env.SENDER_1_ADDRESS;
+  assert.deepEqual(await sendOne({ sender_slot: 2 }, {}), { ok: false, error: 'sender_password_missing' });
+});
+
+test('worker errors and keys are mapped safely', () => {
+  assert.equal(safeErrorCode({ code: 'EAUTH' }), 'smtp_auth_failed');
+  assert.equal(safeErrorCode({ responseCode: 550 }), 'recipient_rejected');
+  assert.equal(safeErrorCode(new Error('something with an address a@b.c')), 'send_failed');
+  assert.equal(supabaseHeaders('sb_secret_x').Authorization, undefined);
+  assert.equal(supabaseHeaders('eyJ.jwt').Authorization, 'Bearer eyJ.jwt');
+  assert.equal(senderConfig(1, {}), null);
+});
+
+test('automation workflow never prints secrets and keeps the schedule alive', async () => {
+  const workflow = await readFile('.github/workflows/automation.yml', 'utf8');
+  assert.match(workflow, /\*\/15 \* \* \* \*/);
+  assert.match(workflow, /actions\/workflows\/automation.yml\/enable/);
+  assert.doesNotMatch(workflow, /echo .*secrets\./);
+  const script = await readFile('scripts/send-due-emails.mjs', 'utf8');
+  assert.doesNotMatch(script, /console\.log\([^)]*(recipient|subject|body|sender_address)/);
+});
