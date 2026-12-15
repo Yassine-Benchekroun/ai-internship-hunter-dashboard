@@ -60,6 +60,9 @@ export async function authorizeSchedule(request: Request, scheduleType?: Schedul
     if (error || !data.user) throw new ScheduleError("unauthorized", 401);
     userId = data.user.id;
   }
+  // Only accounts invited by the admin may run workers (and spend model credits).
+  const { data: access, error: accessError } = await admin.rpc("automation_member_access", { p_user_id: userId });
+  if (accessError || access?.member !== true) throw new ScheduleError("not_invited", 403);
   const { data: settings, error } = await admin.from("user_settings").select("user_id").eq("user_id", userId).maybeSingle();
   if (error || !settings) throw new ScheduleError("owner_settings_unavailable", 403);
   return { admin, userId, body };

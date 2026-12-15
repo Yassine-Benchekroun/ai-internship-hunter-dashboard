@@ -69,6 +69,8 @@ try {
   console.log('Ticket scope/replay tests passed. pg_net transport and hosted role defaults still require deployment verification.');
   await db.exec(await readFile('supabase/tests/schedule_dispatch.sql', 'utf8'));
   console.log('Disabled-by-default recurrence, three independent jobs, dependency order and bounded retries passed (pg_cron registration mocked).');
+  await db.exec(await readFile('supabase/tests/invited_members.sql', 'utf8'));
+  console.log('Invited members, admin controls and model credit limits passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;
