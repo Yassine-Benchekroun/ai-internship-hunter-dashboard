@@ -15,7 +15,7 @@ function fakeClient(tables, calls) {
       insert(row) { calls.push(['insert', table, row]); return Promise.resolve({ error: null }); },
       update(row) { calls.push(['update', table, row]); return { eq: () => Promise.resolve({ error: null }) }; },
       upsert(row, opts) { calls.push(['upsert', table, row, opts]); return Promise.resolve({ error: null }); },
-      delete() { calls.push(['delete', table]); return { eq: () => Promise.resolve({ error: null }) }; }
+      delete() { calls.push(['delete', table]); const d = { eq: (k, v) => { calls.push(['delete-eq', table, k, v]); return d; }, then: (resolve) => resolve({ error: null }) }; return d; }
     };
     return q;
   };
@@ -31,7 +31,7 @@ function fakeClient(tables, calls) {
 
 async function loadUi(tables) {
   const calls = [];
-  const elements = {};
+  const elements = { sidebar: { innerHTML: 'stale' } };
   const el = (id, value) => (elements[id] = { value, files: [] });
   const context = {
     console, setTimeout, Promise, Date, Set, Math, Number, String, crypto,
@@ -42,6 +42,7 @@ async function loadUi(tables) {
     esc: (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => `&#${c.charCodeAt(0)};`),
     icon: () => '', toast: (m) => calls.push(['toast', m]), modal: (...a) => calls.push(['modal', ...a]),
     closeModal() {}, confirmModal() {}, render() {},
+    sidebarHTML: () => 'nav:' + context.navItems.map((i) => i.id).join(','),
     document: { getElementById: (id) => elements[id] || (id === 'content' ? { innerHTML: '' } : null) }
   };
   context.window = context;
@@ -107,6 +108,55 @@ test('sender accounts store addresses only, never passwords', async () => {
   assert.equal(upsert[2].daily_limit, 100, 'limit is capped');
 });
 
+test('up to three senders can be added, saved and removed', async () => {
+  const { context, calls, el } = await loadUi({
+    email_sender_accounts: [{ slot: 1, email_address: 'apps1@example.org', daily_limit: 10 }],
+    scheduled_emails: [], email_drafts: []
+  });
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  let html = context.routeHTML();
+  assert.match(html, /Sender accounts \(1 of 3\)/);
+  assert.match(html, /AIH_outbox.addSender\(\)/);
+  assert.doesNotMatch(html, /outbox-sender-2-email/, 'only saved senders are shown at first');
+  context.AIH_outbox.addSender();
+  context.AIH_outbox.addSender();
+  html = context.routeHTML();
+  assert.match(html, /outbox-sender-2-email/);
+  assert.match(html, /outbox-sender-3-email/);
+  assert.doesNotMatch(html, /AIH_outbox.addSender\(\)/, 'no add button once three are shown');
+  context.AIH_outbox.addSender();
+  assert.ok(calls.some((c) => c[0] === 'toast' && /at most 3/.test(c[1])), 'a fourth sender is refused');
+  el('outbox-sender-3-email', 'apps3@example.org'); el('outbox-sender-3-name', 'Applicant'); el('outbox-sender-3-limit', '12');
+  await context.AIH_outbox.saveSender(3);
+  const upsert = calls.find((c) => c[0] === 'upsert');
+  assert.equal(upsert[2].slot, 3);
+  assert.equal(upsert[2].email_address, 'apps3@example.org');
+  context.AIH_outbox.closeSlot(2);
+  assert.doesNotMatch(context.routeHTML(), /outbox-sender-2-email/);
+  let confirmed;
+  context.confirmModal = (t, txt, label, fn) => { confirmed = fn; };
+  context.AIH_outbox.removeSender(1);
+  await confirmed();
+  assert.ok(calls.some((c) => c[0] === 'delete' && c[1] === 'email_sender_accounts'));
+  assert.ok(calls.some((c) => c[0] === 'delete-eq' && c[2] === 'slot' && c[3] === 1));
+  assert.ok(calls.some((c) => c[0] === 'delete-eq' && c[2] === 'user_id' && c[3] === OWNER));
+});
+
+test('compose offers sender 3 and refreshes the sidebar link on load', async () => {
+  const { context, calls, elements } = await loadUi({
+    email_sender_accounts: [{ slot: 3, email_address: 'apps3@example.org', daily_limit: 10 }],
+    scheduled_emails: [], email_drafts: []
+  });
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  context.AIH_outbox.compose({});
+  const modal = calls.find((c) => c[0] === 'modal');
+  assert.match(modal[3], /<option value="3" selected>apps3@example.org<\/option>/);
+  assert.match(modal[3], /<option value="1" disabled>/);
+  assert.match(elements.sidebar.innerHTML, /emails/, 'sidebar re-rendered with the Email Outbox link');
+});
+
 test('worker sends with the slot password and attaches the CV', async () => {
   process.env.SENDER_1_APP_PASSWORD = 'test-app-password';
   process.env.SENDER_1_ADDRESS = 'Apps1@example.org';
@@ -123,6 +173,7 @@ test('worker sends with the slot password and attaches the CV', async () => {
   delete process.env.SENDER_1_APP_PASSWORD;
   delete process.env.SENDER_1_ADDRESS;
   assert.deepEqual(await sendOne({ sender_slot: 2 }, {}), { ok: false, error: 'sender_password_missing' });
+  assert.deepEqual(await sendOne({ sender_slot: 3 }, {}), { ok: false, error: 'sender_password_missing' });
 });
 
 test('worker errors and keys are mapped safely', () => {

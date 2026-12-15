@@ -124,5 +124,7 @@
   var previousRouteHTML = routeHTML;
   routeHTML = function () { return state.route === 'members' ? membersHTML() : previousRouteHTML(); };
 
+  var sidebar = document.getElementById('sidebar');
+  if (sidebar) sidebar.innerHTML = sidebarHTML();
   window.AIH_members = { openInvite: openInvite, invite: invite, openEdit: openEdit, saveEdit: saveEdit, isAdmin: isAdmin };
 })();
