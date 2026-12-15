@@ -196,6 +196,13 @@ test('same results as the Python module used for training', (t) => {
   });
 });
 
+test('teacher plans with fact-check problems are repaired, not thrown away', (t) => {
+  const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/repair_check.py'), path.join(here, '../training'), path.join(here, 'fixtures/sample_master_cv.tex')], { encoding: 'utf8' });
+  if (py.error) { t.skip('python3 not available'); return; }
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(py.stdout.trim(), 'ok');
+});
+
 test('training job postings are normalised, varied and reproducible', (t) => {
   const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/jobsources_check.py'), path.join(here, '../training')], { encoding: 'utf8' });
   if (py.error) { t.skip('python3 not available'); return; }

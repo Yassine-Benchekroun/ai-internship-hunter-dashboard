@@ -856,6 +856,66 @@ def plan_is_clean(report):
     return not report["dropped"] and not report["reverted"] and not report["fallbacks"]
 
 
+def repair_plan(form, plan):
+    """A teacher plan with its fact-check problems removed, or None.
+
+    Rewrites the fact guard would revert become "keep the original" (the
+    original summary text, or an empty bullet text), unknown ids, bullets and
+    skills are removed and extra candidates are cut. The result is a plan that
+    applies cleanly, so the student learns to leave text alone rather than
+    invent. Plans that pick nothing for a section cannot be repaired."""
+    if not isinstance(plan, dict):
+        return None
+    plan = copy.deepcopy(plan)
+    all_text = form_text(form)
+    fields = {f["id"]: f for s in form["sections"] if s["kind"] == "text" for f in s["fields"]}
+    summary = plan.get("summary") if isinstance(plan.get("summary"), dict) else None
+    if summary is not None:
+        for fid, new in list(summary.items()):
+            if fid not in fields:
+                del summary[fid]
+            elif not isinstance(new, str) or not new.strip() or unsupported(new.strip(), all_text) or len(new.strip()) > 600:
+                summary[fid] = latex_to_text(fields[fid]["text"])
+    by_id = {e["id"]: (s, e) for s in form["sections"] if s["kind"] == "entries" and s["tailor"] == "select" for e in s["entries"]}
+    counts, entries = {}, []
+    for item in plan.get("entries") or []:
+        if not isinstance(item, dict) or item.get("id") not in by_id or any(x["id"] == item["id"] for x in entries):
+            continue
+        s, e = by_id[item["id"]]
+        if counts.get(s["id"], 0) >= s["max_entries"] + CANDIDATE_EXTRA:
+            continue
+        allowed = latex_to_text(e["head"] + " ".join(b["text"] for b in e["bullets"])) + " " + " ".join(e["fields"])
+        seen, bullets = set(), []
+        for b in item.get("bullets") or []:
+            n = b.get("n") if isinstance(b, dict) else None
+            if not isinstance(n, int) or isinstance(n, bool) or n < 0 or n >= len(e["bullets"]) or n in seen:
+                continue
+            seen.add(n)
+            new = (b.get("text") or "").strip() if isinstance(b.get("text"), str) else ""
+            if new and (unsupported(new, allowed) or len(new) > 400):
+                new = ""
+            bullets.append({"n": n, "score": b.get("score"), "text": new})
+        if e["bullets"] and not bullets:
+            continue
+        counts[s["id"]] = counts.get(s["id"], 0) + 1
+        entries.append({"id": item["id"], "score": item.get("score"), "bullets": bullets})
+    plan["entries"] = entries
+    groups = {g["id"]: g for s in form["sections"] if s["kind"] == "skills" for g in s["groups"]}
+    skills = []
+    for item in plan.get("skills") or []:
+        if not isinstance(item, dict) or item.get("group") not in groups:
+            continue
+        g = groups[item["group"]]
+        known = {latex_to_text(x).lower() for x in g["items"]}
+        items = [x for x in (item.get("items") or []) if isinstance(x, str) and latex_to_text(x).lower() in known]
+        if items or g.get("keep"):
+            skills.append({"group": item["group"], "items": items})
+    if "skills" in plan or skills:
+        plan["skills"] = skills
+    _, report = apply_plan(form, plan)
+    return plan if plan_is_clean(report) else None
+
+
 # --------------------------------------------------------------------------
 # Training-data helpers
 # --------------------------------------------------------------------------
