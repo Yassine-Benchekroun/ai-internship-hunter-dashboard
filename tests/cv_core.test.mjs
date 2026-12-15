@@ -141,7 +141,7 @@ test('labelled summary items, wrapped project blocks and kept skill groups', () 
   const summary = form.sections[0];
   assert.deepEqual(summary.fields.map((f) => [f.id, f.label]), [['summary-1', 'Profile'], ['summary-2', 'Professional focus']]);
   const projects = form.sections[1];
-  assert.equal(projects.max_entries, 4); // projects-only CV
+  assert.equal(projects.max_entries, 3); // projects-only CV
   assert.ok(projects.entries.every((e) => /\\begin\{projectblock\}/.test(e.head) && /\\end\{projectblock\}/.test(e.post)));
   const skills = form.sections[2];
   assert.deepEqual(skills.groups.map((g) => [g.items, g.keep]), [

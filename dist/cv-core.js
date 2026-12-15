@@ -22,9 +22,9 @@
     ['experience', /experience|exp[ée]rience|employment|work|internship|stage|research/],
     ['education', /education|formation|[ée]tudes|academic/]
   ];
-  var SELECT_ROLES = { experience: 3, projects: 3 };
-  var DEFAULT_MAX_BULLETS = 4;
-  var PROJECTS_ONLY_MAX = 4;
+  var SELECT_ROLES = { experience: 2, projects: 2 };
+  var DEFAULT_MAX_BULLETS = 2;
+  var PROJECTS_ONLY_MAX = 3;
   var KEEP_GROUP_RE = /soft skills|^interests?$|^centres d'int|^spoken languages?$/i;
   var LANG_LABEL_RE = /^languages?$|^langues?$/i;
   var SPOKEN_RE = /\b(english|french|arabic|spanish|german|italian|chinese|portuguese|dutch|anglais|fran[cç]ais|arabe|espagnol|allemand|native|fluent|natif|courant|bilingual)\b/i;
@@ -438,8 +438,9 @@
     '2. For each section marked SELECT, pick the entries most relevant to the job (at most the limit shown), most relevant first.',
     '3. For each picked entry, pick its most relevant bullets by number (at most the limit shown), most relevant first. You may reword a bullet so it uses the job\'s vocabulary, but it must say the same thing. Keep it short.',
     '4. Rewrite each summary field in at most 2 sentences, using only facts from the CV, aimed at this job.',
-    '5. For each skills group, list the group\'s items that matter most for this job, most relevant first. Only use items already in that group.',
-    '6. Write in the language of the MASTER CV. Answer with JSON only.'
+    '5. List only the skills groups that matter for this job (groups you leave out may be removed to fit the page). For each, list the group\'s items that matter most, most relevant first. Only use items already in that group.',
+    '6. The tailored CV must fit on ONE page: prefer fewer, stronger entries and bullets, and keep skills lists short.',
+    '7. Write in the language of the MASTER CV. Answer with JSON only.'
   ].join('\n');
 
   function masterView(form) {
@@ -655,7 +656,7 @@
         if (raw === undefined) report.dropped.push({ skill: name, group: g.id, why: 'not_in_master' });
         else if (chosen.indexOf(raw) < 0) chosen.push(raw);
       });
-      if (chosen.length) g.items = chosen;
+      if (chosen.length) { g.items = chosen; g.picked = true; }
     });
     stripPageBreaks(out);
     return { form: out, report: report };

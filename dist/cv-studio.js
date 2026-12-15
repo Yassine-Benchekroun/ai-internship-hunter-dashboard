@@ -246,7 +246,8 @@
     model_bad_json: 'Model answer was not valid JSON', latex_compile_failed: 'LaTeX did not compile',
     pdf_upload_failed: 'PDF upload failed', monthly_credits_exhausted: 'Monthly AI credits used up',
     model_access_disabled: 'AI model access is off for this account', not_invited: 'Account not invited',
-    tailor_interrupted: 'Run was interrupted', opportunity_missing: 'Opportunity was deleted'
+    tailor_interrupted: 'Run was interrupted', opportunity_missing: 'Opportunity was deleted',
+    cv_too_long: 'Could not fit on one page'
   };
 
   function guardSummary(report) {

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { processJob, attachmentName, thinkOption, askModel, JobError } from '../scripts/tailor-cvs.mjs';
+import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom } from '../scripts/tailor-cvs.mjs';
 
 const cv = globalThis.AIH_cvCore;
 const here = path.dirname(fileURLToPath(import.meta.url));
-const form = cv.parseMaster(readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8'));
+const form0 = () => cv.parseMaster(readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8'));
+const form = form0();
 const job = { id: 'j1', user_id: 'u1', mode: 'tailor', master_form: form, opportunity: { position: 'ML intern', description: 'PyTorch' } };
 const plan = { summary: { 'summary-1': 'Student in deep learning.' }, entries: [{ id: 'projects-1', bullets: [{ n: 0, text: '' }] }], skills: [] };
 
@@ -17,7 +18,7 @@ function deps(overrides = {}) {
     calls,
     reserve: async () => { calls.reserve++; return { allowed: true }; },
     ask: async (messages, schema) => { calls.ask++; assert.ok(schema.properties.entries); return plan; },
-    compile: async (tex) => Buffer.from('%PDF ' + tex.length),
+    compile: async (tex) => ({ pdf: Buffer.from('%PDF ' + tex.length), pages: 1 }),
     upload: async (p, pdf) => { calls.upload.push(p); },
     ...overrides
   };
@@ -63,4 +64,34 @@ test('model helpers', async () => {
   assert.equal(sent.stream, false);
   const bad = async () => ({ ok: true, json: async () => ({ message: { content: 'not json' } }) });
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: bad }), (e) => e.code === 'model_bad_json');
+});
+
+test('a CV that is too long is shortened until it fits one page', async () => {
+  // Pretend each compile is two pages until three cuts were made.
+  let compiles = 0;
+  const d = deps({ compile: async (tex) => ({ pdf: Buffer.from(tex), pages: ++compiles > 3 ? 1 : 2 }) });
+  const result = await processJob(job, d);
+  assert.equal(result.report.pages, 1);
+  assert.equal(result.report.shrunk.length, 3);
+  const never = deps({ compile: async () => ({ pdf: Buffer.from('x'), pages: 2 }) });
+  await assert.rejects(processJob(job, never), (e) => e.code === 'cv_too_long');
+});
+
+test('shrinking cuts unpicked skills groups first and keeps the markup valid', () => {
+  const { form } = cv.applyPlan(form0(), { entries: [{ id: 'projects-1', bullets: [{ n: 0, text: '' }, { n: 1, text: '' }] }], skills: [{ group: 'skills-2', items: ['PyTorch'] }] });
+  const first = shrinkStep(form);
+  assert.equal(first.step, 'skills_group');
+  const tex = cv.render(first.form);
+  assert.doesNotMatch(tex, /\\textbf\{Languages\}/);
+  assert.match(tex, /\\small\{\\item\{\n {5}\\textbf\{Frameworks\}\{: PyTorch\}/);
+  let f = form, steps = [];
+  for (let s; (s = shrinkStep(f)); ) { f = s.form; steps.push(s.step); }
+  assert.ok(steps.length > 3 && steps.length < 40);
+  assert.equal(f.sections.find((s) => s.id === 'projects').entries.length >= 1, true);
+});
+
+test('page count from pdfinfo, the TeX log or the PDF', () => {
+  assert.equal(pagesFrom({ pdfinfo: 'Title: x\nPages:          2\n' }), 2);
+  assert.equal(pagesFrom({ log: 'Output written on cv.xdv (1 page, 2000 bytes).' }), 1);
+  assert.equal(pagesFrom({ pdf: Buffer.from('<< /Type /Pages /Count 2 >> << /Type /Page >> << /Type/Page >>') }), 2);
 });

@@ -20,8 +20,16 @@ The PDF is attached to the matching email in the Email Outbox.
    master CV: a number, tool or name that is not there reverts that field to the
    original. Unknown ids, bullets and skills are dropped. Spoken languages, soft
    skills and interests are never changed. Forced page breaks are removed.
-4. **PDF.** The worker compiles with Tectonic (XeTeX, so `fontspec` works) and
-   uploads to the private `application-files` bucket under your user id.
+4. **One page.** The model picks at most 2 experiences and 2 projects (3 in a
+   projects-only CV) with 2 bullets each. The worker compiles with Tectonic
+   (XeTeX, so `fontspec` works) and counts the pages. While the CV is longer
+   than one page it cuts, in this order: skills groups the model did not pick,
+   long skills lists, sections kept as written (interests, then certifications),
+   extra skills groups, second bullets of the least relevant entries, then whole
+   entries, compiling again after each cut. If it still does not fit, the job
+   fails with *Could not fit on one page* instead of sending two pages
+   (`CV_PAGE_LIMIT` changes the limit). The PDF goes to the private
+   `application-files` bucket under your user id.
 5. **Email.** In the Email Outbox, *Attach the CV tailored for this opportunity*
    uses the ready PDF, or queues one; the email then waits for it
    (`wait_for_cv`) and is never sent without it. If tailoring fails, the email
