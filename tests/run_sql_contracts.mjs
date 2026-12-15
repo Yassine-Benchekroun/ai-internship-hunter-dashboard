@@ -73,6 +73,8 @@ try {
   console.log('Scheduled email outbox ownership, sender limits and worker contracts passed.');
   await db.exec(await readFile('supabase/tests/invited_members.sql', 'utf8'));
   console.log('Invited members, admin controls and model credit limits passed.');
+  await db.exec(await readFile('supabase/tests/cv_studio.sql', 'utf8'));
+  console.log('CV Studio jobs, owner guards, CV-waiting emails and worker contracts passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;

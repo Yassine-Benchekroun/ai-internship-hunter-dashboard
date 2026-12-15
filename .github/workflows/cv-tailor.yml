@@ -1,0 +1,96 @@
+name: CV tailor
+
+# Free on public repositories. Every 15 minutes (offset from the email
+# sender), tailors the CVs queued in CV Studio with an open model running
+# in this runner (Ollama), compiles each PDF with Tectonic, and attaches it
+# to the matching scheduled email. When nothing is queued, the run stops
+# after one cheap database call.
+#
+# Settings (repo → Settings → Secrets and variables → Actions):
+# - secrets SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (same as the email sender)
+# - variable CV_MODEL (optional): an Ollama tag. Default qwen3:4b-instruct-2507-q4_K_M
+# - variable CV_MODEL_GGUF_URL (optional): your fine-tuned GGUF from Colab, e.g.
+#   https://huggingface.co/<you>/cv-tailor-qwen3-4b/resolve/main/cv-tailor-q4_k_m.gguf
+#   (+ secret HF_TOKEN if the Hugging Face repo is private). It replaces CV_MODEL.
+# Logs are public: the script prints only counts and error codes.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cv-tailor
+  cancel-in-progress: false
+
+jobs:
+  tailor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      CV_MODEL: ${{ vars.CV_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
+      CV_MODEL_GGUF_URL: ${{ vars.CV_MODEL_GGUF_URL }}
+      OLLAMA_MODELS: /home/runner/.ollama/models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+
+      - name: Anything queued?
+        id: check
+        run: node scripts/tailor-cvs.mjs --check
+
+      - name: Cache model and LaTeX packages
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.ollama/models
+            /home/runner/.cache/Tectonic
+            /home/runner/.ollama/custom
+          key: cv-tailor-${{ env.CV_MODEL }}-${{ env.CV_MODEL_GGUF_URL }}-v1
+
+      - name: Install Ollama, Tectonic and fonts
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh > /dev/null
+          sudo systemctl stop ollama 2>/dev/null || true
+          curl -fsSL -o /tmp/tectonic.tgz "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.15.0/tectonic-0.15.0-x86_64-unknown-linux-musl.tar.gz"
+          sudo tar -xzf /tmp/tectonic.tgz -C /usr/local/bin tectonic
+          echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | sudo debconf-set-selections
+          sudo apt-get install -y -qq fonts-texgyre ttf-mscorefonts-installer > /dev/null 2>&1 || sudo apt-get install -y -qq fonts-texgyre > /dev/null
+          fc-cache -f > /dev/null
+
+      - name: Start the model
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p "$OLLAMA_MODELS" /home/runner/.ollama/custom
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:11434/api/version > /dev/null && break; sleep 1; done
+          if [ -n "$CV_MODEL_GGUF_URL" ]; then
+            cd /home/runner/.ollama/custom
+            if [ ! -s cv-tailor.gguf ]; then
+              if [ -n "$HF_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $HF_TOKEN"); else AUTH=(); fi
+              curl -fsSL "${AUTH[@]}" -o cv-tailor.gguf "$CV_MODEL_GGUF_URL"
+            fi
+            printf '%s\n' 'FROM ./cv-tailor.gguf' \
+              'TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}' '{{ .Content }}<|im_end|>' '{{ end }}<|im_start|>assistant' '"""' \
+              'PARAMETER stop "<|im_end|>"' 'PARAMETER temperature 0.2' 'PARAMETER num_ctx 8192' > Modelfile
+            ollama create cv-tailor -f Modelfile > /dev/null
+            echo "CV_MODEL=cv-tailor" >> "$GITHUB_ENV"
+          else
+            ollama pull "$CV_MODEL" > /dev/null
+          fi
+
+      - name: Tailor queued CVs
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        run: node scripts/tailor-cvs.mjs

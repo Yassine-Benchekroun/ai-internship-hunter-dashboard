@@ -48,6 +48,7 @@
         outbox.loaded = true; return;
       }
       outbox.retries = 0;
+      if (window.AIH_cvStudio) window.AIH_cvStudio.preload();
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
@@ -59,7 +60,7 @@
       outbox.senders = results[0].data || [];
       outbox.emails = results[1].data || [];
       outbox.drafts = results[2].data || [];
-      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.name !== '.emptyFolderPlaceholder'; });
+      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.name !== '.emptyFolderPlaceholder' && !/-tailored-cv\.pdf$/.test(f.name); });
       outbox.loaded = true;
     } catch (error) {
       outbox.error = 'Could not load the outbox. Check that the Supabase project is active and the outbox migration is applied.';
@@ -97,7 +98,8 @@
     smtp_unreachable: 'Mail server unreachable',
     attachment_unavailable: 'Attachment could not be loaded',
     send_interrupted: 'Interrupted while sending (not retried to avoid a duplicate)',
-    send_failed: 'Sending failed'
+    send_failed: 'Sending failed',
+    tailored_cv_failed: 'Tailored CV could not be made (see CV Studio)'
   };
 
   var MAX_SENDERS = 3;
@@ -174,8 +176,8 @@
         var s = sender(e.sender_slot);
         var editable = ['scheduled', 'failed', 'cancelled'].indexOf(e.status) >= 0;
         var status = statusLabels[e.status] || e.status;
-        var detail = e.status === 'sent' ? 'Sent ' + formatTime(e.sent_at) : (e.last_error ? (errorLabels[e.last_error] || 'Error') : '');
-        return '<tr><td>' + h(formatTime(e.send_at)) + '</td><td>' + h(s ? s.email_address : 'Sender ' + e.sender_slot) + '</td><td>' + h(e.recipient) + '</td><td>' + h(e.subject) + '</td><td>' + h(e.attachment_name || '—') + '</td>' +
+        var detail = e.status === 'sent' ? 'Sent ' + formatTime(e.sent_at) : (e.last_error ? (errorLabels[e.last_error] || 'Error') : (e.status === 'scheduled' && e.wait_for_cv && !e.attachment_path ? 'Waiting for its tailored CV' : ''));
+        return '<tr><td>' + h(formatTime(e.send_at)) + '</td><td>' + h(s ? s.email_address : 'Sender ' + e.sender_slot) + '</td><td>' + h(e.recipient) + '</td><td>' + h(e.subject) + '</td><td>' + h(e.attachment_name || (e.wait_for_cv ? 'Tailored CV (pending)' : '—')) + '</td>' +
           '<td><span class="pill">' + h(status) + '</span>' + (detail ? '<div class="table-secondary">' + h(detail) + '</div>' : '') + '</td><td>' +
           (editable ? '<button class="btn small ghost" onclick="AIH_outbox.compose({emailId:\'' + h(e.id) + '\'})">Edit</button> ' : '') +
           (e.status === 'scheduled' ? '<button class="btn small ghost" onclick="AIH_outbox.cancel(\'' + h(e.id) + '\')">Cancel</button> ' : '') +
@@ -223,10 +225,19 @@
       '<div class="field"><label for="outbox-to">To</label><input class="input" id="outbox-to" type="email" value="' + h(v.recipient) + '" placeholder="professor@university.edu"/></div>' +
       '<div class="field"><label for="outbox-when">Send at (your local time)</label><input class="input" id="outbox-when" type="datetime-local" value="' + h(v.send_at ? localInputValue(v.send_at) : defaultSendTime()) + '"/></div>' +
       '<div class="field"><label for="outbox-file">CV attachment (PDF)</label><select class="input" id="outbox-file">' + fileOptions + '</select><input id="outbox-upload" type="file" accept="application/pdf" style="margin-top:6px"/></div>' +
-      '</div>' +
+      '</div>' + tailoredOptionHTML(v, existing ? existing.opportunity_id : (draft ? draft.opportunity_id : null)) +
       '<div class="field"><label for="outbox-subject">Subject</label><input class="input" id="outbox-subject" value="' + h(v.subject) + '"/></div>' +
       '<div class="field"><label for="outbox-body">Message</label><textarea class="input" id="outbox-body" rows="12">' + h(v.body) + '</textarea></div>',
       '<button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="AIH_outbox.saveCompose()">' + (existing ? 'Save changes' : 'Schedule email') + '</button>', true);
+  }
+
+  // CV Studio: attach the CV tailored for this opportunity. If it is not
+  // ready yet, the email waits for it and is never sent without it.
+  function tailoredOptionHTML(v, opportunityId) {
+    if (!opportunityId || !window.AIH_cvStudio) return '';
+    var checked = v.wait_for_cv || (v.attachment_path && /-tailored-cv\.pdf$/.test(v.attachment_path)) || (!v.attachment_path && !v.id && window.AIH_cvStudio.hasMaster());
+    return '<div class="field"><label class="table-secondary"><input type="checkbox" id="outbox-tailored"' + (checked ? ' checked' : '') + '/> ' +
+      'Attach the CV tailored for this opportunity (CV Studio). If it is not ready, it is made first and the email waits for it.</label></div>';
   }
 
   async function uploadSelectedFile() {
@@ -257,11 +268,18 @@
       var attachmentName = attachmentPath ? attachmentPath.split('/').pop().replace(/^[0-9a-f-]{36}-/, '') : null;
       var uploaded = await uploadSelectedFile();
       if (uploaded) { attachmentPath = uploaded.path; attachmentName = uploaded.name; }
+      var tailoredBox = document.getElementById('outbox-tailored');
+      var tailored = { cv_job_id: null, wait_for_cv: false };
+      if (tailoredBox && tailoredBox.checked && !uploaded && ctx.opportunityId) {
+        tailored = await window.AIH_cvStudio.attachmentFor(ctx.opportunityId);
+        attachmentPath = tailored.attachment_path; attachmentName = tailored.attachment_name;
+      }
       var row = {
         user_id: outbox.userId, sender_slot: slot, recipient: recipient, subject: subject, body: body,
         attachment_path: attachmentPath, attachment_name: attachmentName,
         send_at: new Date(when).toISOString(), status: 'scheduled',
-        opportunity_id: ctx.opportunityId || null, email_draft_id: ctx.draft ? ctx.draft.id : undefined
+        opportunity_id: ctx.opportunityId || null, email_draft_id: ctx.draft ? ctx.draft.id : undefined,
+        cv_job_id: tailored.cv_job_id, wait_for_cv: tailored.wait_for_cv
       };
       if (row.email_draft_id === undefined) delete row.email_draft_id;
       var result = ctx.emailId
@@ -269,7 +287,8 @@
         : await client.from('scheduled_emails').insert(row);
       if (result.error) throw new Error('Could not save the email.');
       closeModal();
-      toast(new Date(when) <= new Date() ? 'Scheduled. It will be sent within about 15 minutes.' : 'Scheduled for ' + formatTime(row.send_at) + '.');
+      toast(row.wait_for_cv ? 'Scheduled. It is sent once its tailored CV is ready (about 15 to 30 minutes), not before ' + formatTime(row.send_at) + '.'
+        : new Date(when) <= new Date() ? 'Scheduled. It will be sent within about 15 minutes.' : 'Scheduled for ' + formatTime(row.send_at) + '.');
       outbox.loaded = false; loadOutbox();
     } catch (error) {
       toast(error.message || 'Could not save the email.', true);
