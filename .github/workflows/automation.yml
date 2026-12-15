@@ -45,7 +45,9 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SENDER_1_ADDRESS: ${{ secrets.SENDER_1_ADDRESS }}
           SENDER_1_APP_PASSWORD: ${{ secrets.SENDER_1_APP_PASSWORD }}
+          SENDER_2_ADDRESS: ${{ secrets.SENDER_2_ADDRESS }}
           SENDER_2_APP_PASSWORD: ${{ secrets.SENDER_2_APP_PASSWORD }}
         run: node scripts/send-due-emails.mjs
 

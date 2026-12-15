@@ -109,6 +109,8 @@ test('sender accounts store addresses only, never passwords', async () => {
 
 test('worker sends with the slot password and attaches the CV', async () => {
   process.env.SENDER_1_APP_PASSWORD = 'test-app-password';
+  process.env.SENDER_1_ADDRESS = 'Apps1@example.org';
+  assert.deepEqual(await sendOne({ sender_slot: 1, sender_address: 'someone-else@example.org' }, {}), { ok: false, error: 'sender_not_authorized' });
   const sent = [];
   const result = await sendOne(
     { sender_slot: 1, sender_address: 'apps1@example.org', sender_name: 'Applicant', recipient: 'lab@example.org', subject: 'S', body: 'B', attachment_path: 'u/cv.pdf', attachment_name: 'CV.pdf' },
@@ -119,6 +121,7 @@ test('worker sends with the slot password and attaches the CV', async () => {
   assert.deepEqual(result, { ok: true, messageId: 'm1' });
   assert.equal(sent[0].attachments[0].filename, 'CV.pdf');
   delete process.env.SENDER_1_APP_PASSWORD;
+  delete process.env.SENDER_1_ADDRESS;
   assert.deepEqual(await sendOne({ sender_slot: 2 }, {}), { ok: false, error: 'sender_password_missing' });
 });
 

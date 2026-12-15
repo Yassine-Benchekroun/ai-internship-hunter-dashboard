@@ -24,7 +24,9 @@
     if (!client) return null;
     var result = await client.auth.getSession();
     var user = result && result.data && result.data.session && result.data.session.user;
-    return user && user.id === window.AIH_OWNER_USER_ID ? user.id : null;
+    if (!user) return null;
+    var allowed = typeof window.AIH_isOwnerSession === 'function' ? window.AIH_isOwnerSession(user) : user.id === window.AIH_OWNER_USER_ID;
+    return allowed ? user.id : null;
   }
 
   async function loadOutbox() {
@@ -75,6 +77,7 @@
   var errorLabels = {
     sender_not_configured: 'Sender account not set up',
     sender_password_missing: 'App password missing in GitHub secrets',
+    sender_not_authorized: 'Sender address does not match the GitHub secret SENDER_n_ADDRESS',
     smtp_auth_failed: 'Sender login failed (check the app password)',
     recipient_rejected: 'Recipient address rejected',
     provider_rate_limited: 'Mail provider limit reached',

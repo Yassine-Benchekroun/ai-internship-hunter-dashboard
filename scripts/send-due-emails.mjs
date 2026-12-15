@@ -24,6 +24,7 @@ export function senderConfig(slot, source = env) {
   const password = source[`SENDER_${slot}_APP_PASSWORD`];
   if (!password) return null;
   return {
+    address: String(source[`SENDER_${slot}_ADDRESS`] || '').trim().toLowerCase(),
     host: source[`SENDER_${slot}_SMTP_HOST`] || 'smtp.gmail.com',
     port: Number(source[`SENDER_${slot}_SMTP_PORT`] || 465),
     password
@@ -61,6 +62,11 @@ async function downloadAttachment(path) {
 export async function sendOne(row, { transportFor, download }) {
   const config = senderConfig(row.sender_slot);
   if (!config) return { ok: false, error: 'sender_password_missing' };
+  // The mailbox password belongs to one address. Never let a dashboard row
+  // point that password at a different address (e.g. another member's row).
+  if (!config.address || config.address !== String(row.sender_address || '').trim().toLowerCase()) {
+    return { ok: false, error: 'sender_not_authorized' };
+  }
   const attachments = [];
   if (row.attachment_path) {
     attachments.push({ filename: row.attachment_name || 'CV.pdf', content: await download(row.attachment_path), contentType: 'application/pdf' });

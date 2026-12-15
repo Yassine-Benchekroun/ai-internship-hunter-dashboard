@@ -28,7 +28,8 @@ public repository, so the scripts print only counts and error codes.
 4. **GitHub secrets** (repo → Settings → Secrets and variables → Actions):
    - `SUPABASE_URL` — `https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY` — the service role or `sb_secret_...` key
-   - `SENDER_1_APP_PASSWORD`, `SENDER_2_APP_PASSWORD`
+   - `SENDER_1_ADDRESS`, `SENDER_1_APP_PASSWORD`, `SENDER_2_ADDRESS`, `SENDER_2_APP_PASSWORD`
+     (the worker only uses a password for its matching address)
    - `SCHEDULE_API_KEY` — a long random string
 5. **Supabase Edge Function secrets:** the same `SCHEDULE_API_KEY`, plus
    `SCHEDULE_OWNER_USER_ID` (your Supabase user id).
