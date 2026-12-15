@@ -4,6 +4,10 @@ Verified-first AI internship and research opportunity dashboard with opportunity
 
 The three independent backend workers, configuration, safety gates, current validation results, and deployment instructions are documented in [docs/recurring-schedules.md](docs/recurring-schedules.md). Recurrence remains disabled pending all three live validations. Gmail connection is deferred at the owner's request.
 
+## Email Outbox and free automation
+
+Write emails or approve AI drafts, pick one of two dedicated sender accounts, attach a CV and choose the send time. A free GitHub Actions workflow (`.github/workflows/automation.yml`) sends due emails every 15 minutes and runs daily discovery. Setup steps: [docs/email-outbox.md](docs/email-outbox.md).
+
 ## Invited members
 
 Only accounts the admin invites can use private data, the workers and AI model credits. Admins manage members, model access and monthly credit limits on the Members page. See [docs/invited-members.md](docs/invited-members.md).
