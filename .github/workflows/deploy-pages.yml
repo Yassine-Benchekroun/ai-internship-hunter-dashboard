@@ -29,6 +29,9 @@ jobs:
           node --check server.mjs
           node --check dist/opportunity-records-bridge.js
           node --check dist/phase2-ui.js
+          node --check dist/email-outbox.js
+          node --check scripts/send-due-emails.mjs
+          node --check scripts/run-daily-workers.mjs
           node --check dist/members-admin.js
       - name: Install pinned test dependencies
         run: npm ci --ignore-scripts
