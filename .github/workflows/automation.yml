@@ -1,0 +1,74 @@
+name: Internship automation
+
+# Free on public repositories. Replaces the old Codex-driven runs.
+# - Every 15 minutes: send emails the owner scheduled in the Email Outbox.
+#   This also keeps the free Supabase project active so it is not paused.
+# - Daily at 06:00 UTC (07:00 Morocco): profile sync + opportunity discovery.
+#   Discovery only prepares drafts; it never sends anything.
+# - Monthly: re-enable this workflow so GitHub's 60-day inactivity rule
+#   cannot switch the schedule off.
+# Logs are public: the scripts print only counts and error codes.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+    - cron: '0 6 * * *'
+    - cron: '0 5 1 * *'
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'What to run'
+        type: choice
+        options: [send-emails, daily-discovery]
+        default: send-emails
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: internship-automation-${{ github.event.schedule || inputs.job }}
+  cancel-in-progress: false
+
+jobs:
+  send-emails:
+    if: github.event.schedule == '*/15 * * * *' || inputs.job == 'send-emails'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Send due emails
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SENDER_1_APP_PASSWORD: ${{ secrets.SENDER_1_APP_PASSWORD }}
+          SENDER_2_APP_PASSWORD: ${{ secrets.SENDER_2_APP_PASSWORD }}
+        run: node scripts/send-due-emails.mjs
+
+  daily-discovery:
+    if: github.event.schedule == '0 6 * * *' || inputs.job == 'daily-discovery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Profile sync and discovery
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SCHEDULE_API_KEY: ${{ secrets.SCHEDULE_API_KEY }}
+        run: node scripts/run-daily-workers.mjs
+
+  keep-schedule-alive:
+    if: github.event.schedule == '0 5 1 * *'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/automation.yml/enable"
