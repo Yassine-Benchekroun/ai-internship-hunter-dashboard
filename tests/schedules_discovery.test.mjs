@@ -325,3 +325,29 @@ test('link import verifies only submitted supported URLs and never reads or fill
   assert.equal(result.counts.inserted_count,1);
   assert.deepEqual(result.errors,['unsupported_import_source']);
 });
+test('scoring: strong verified match reaches the top cutoff; missing posting detail is neutral', () => {
+  const verifiedFacts = [
+    { category: 'technology', name: 'Python', verification_status: 'verified' },
+    { category: 'technology', name: 'Machine Learning', verification_status: 'verified' },
+    { category: 'technology', name: 'Deep Learning', verification_status: 'verified' },
+    { category: 'project', name: 'classifier-benchmark', description: 'Comparison of supervised learning models.', verification_status: 'verified' },
+    { category: 'project', name: 'xray-landmarks', description: 'Deep learning system for X-ray landmark detection.', verification_status: 'verified' },
+    { category: 'education', name: "Master's Degree in Engineering, AI", description: 'Machine Learning and Deep Learning.', verification_status: 'verified' },
+    { category: 'technology', name: 'PyTorch', verification_status: 'needs_review' },
+  ];
+  const base = { position: 'Machine Learning Intern', description: 'Master students working on deep learning models in Python.', requirements: [] };
+  const strong = scoreOpportunity(base, verifiedFacts);
+  assert.ok(strong.match_score >= 70, `expected a top match, got ${strong.match_score}`);
+  assert.equal(strong.classification, 'top');
+  assert.equal(strong.score_breakdown.eligibility, 0);
+  assert.equal(strong.score_breakdown.access, 0);
+  // An unverified skill never raises the score.
+  const pytorch = scoreOpportunity({ ...base, requirements: ['PyTorch', 'Python'] }, verifiedFacts);
+  assert.deepEqual(pytorch.missing_skills, ['PyTorch']);
+  assert.ok(pytorch.match_score < strong.match_score);
+  // A PhD-only posting is not credited with the candidate's master's degree.
+  const phd = scoreOpportunity({ ...base, description: 'PhD students working on deep learning models in Python.' }, verifiedFacts);
+  assert.equal(phd.score_breakdown.education, 0);
+  // No verified facts: nothing is matched.
+  assert.ok(scoreOpportunity(base, []).match_score < 70);
+});

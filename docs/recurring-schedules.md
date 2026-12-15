@@ -36,7 +36,7 @@ Owners can also paste up to 30 direct posting links into **Opportunity History â
 
 Search results are locators only: source documents must be fetched and verified. Country and opportunity-type preferences come from `user_settings`. Unknown location, funding, deadline or recipient information stays unknown. Known countries outside the configured list and unrelated or expired roles are rejected. Both top and lower matches are saved.
 
-Scoring is deterministic and stored with its explanation: technical overlap (35), project evidence (25), topic overlap (20), education wording (10), eligibility (5), access (5). Eligibility/access receive zero when not established; country preference never implies work authorization. Application status is excluded from scoring.
+Scoring is deterministic and stored with its explanation: technical overlap (40), topic overlap (25), project evidence (20), education (15). When a posting lists no skills or topics, that part scores neutral (half) instead of zero. Eligibility and access are explained but not scored; country preference never implies work authorization. Only verified facts count. Application status is excluded from scoring.
 
 The worker uses only fresh verified facts backed by currently approved sources. The default profile maximum age is 168 hours. It blocks while profile sync is running or if no usable successful profile run exists. A failed profile run may fall back to the last successful state within the validity window.
 
