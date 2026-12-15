@@ -117,7 +117,10 @@ async function callerUser(request: Request, supabaseUrl: string, publicKey: stri
     global: { headers: { Authorization: authHeader } },
   });
   const { data, error } = await userClient.auth.getUser(token);
-  return error || !data.user ? null : { id: data.user.id };
+  if (error || !data.user) return null;
+  // Accounts that were not invited by the admin are treated as signed out.
+  const { data: access, error: accessError } = await userClient.rpc("current_member_access");
+  return accessError || access?.member !== true ? null : { id: data.user.id };
 }
 
 function withTimeout(): AbortSignal {

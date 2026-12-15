@@ -75,7 +75,7 @@ const __aihRender=render;render=function(){__aihRender();installResetControl()};
 (function(){
   window.AIH_OWNER_USER_ID='3a419f7d-36e0-43d5-aa39-156b3177b84a';
   window.__AIH_DEMO_PREVIEW=true;
-  function ownerSession(user){user=user||window.__AIH_OWNER_SESSION;return Boolean(user&&user.id===window.AIH_OWNER_USER_ID)}
+  function ownerSession(user){user=user||window.__AIH_OWNER_SESSION;if(!user)return false;var access=window.__AIH_MEMBER_ACCESS;if(window.__AIH_MEMBERSHIP_ENFORCED)return Boolean(access&&access.user_id===user.id&&access.member===true);return user.id===window.AIH_OWNER_USER_ID}
   function demoState(){var base=defaultState();return Object.assign({},base,{route:'overview',connected:false,connectedEmail:null,emailProvider:'',selected:[],emailDrafts:{}})}
   function setDemoState(){var route=state&&state.route&&state.route!=='settings'?state.route:'overview';state=demoState();state.route=route;window.__AIH_OWNER_SESSION=null;window.__AIH_DEMO_PREVIEW=true;localStorage.removeItem(STORAGE_KEY)}
   function requireOwner(){if(ownerSession())return true;toast('Demo mode is read-only. Sign in with the owner account to change data.',true);return false}
@@ -163,13 +163,23 @@ loadJsonFileState();
     try {
       var sessionResult = await client.auth.getSession();
       cloudUser = sessionResult.data && sessionResult.data.session ? sessionResult.data.session.user : null;
+      window.__AIH_MEMBER_ACCESS = null;
+      if (cloudUser) {
+        // Only accounts invited by the admin get private data and AI features.
+        var accessResult = await client.rpc('current_member_access');
+        if (!accessResult.error && accessResult.data && typeof accessResult.data === 'object') {
+          window.__AIH_MEMBERSHIP_ENFORCED = true;
+          window.__AIH_MEMBER_ACCESS = Object.assign({}, accessResult.data, { user_id: cloudUser.id });
+        }
+      }
       if (!cloudUser || !window.AIH_isOwnerSession(cloudUser)) {
+        var signedInWithoutInvite = Boolean(cloudUser);
         window.__AIH_OWNER_SESSION = null;
         cloudUser = null;
         cloudReady = false;
         loadSignedOutState();
         render();
-        if (!localJsonHost) setTimeout(function(){ toast('Demo mode is active. Sign in with the owner account for private data and Settings.'); }, 0);
+        if (!localJsonHost) setTimeout(function(){ toast(signedInWithoutInvite ? 'This account has not been invited by the admin. Demo mode is active.' : 'Demo mode is active. Sign in with an invited account for private data and Settings.'); }, 0);
         return;
       }
       window.__AIH_OWNER_SESSION = cloudUser;
@@ -319,5 +329,6 @@ loadJsonFileState();
 <script src="./opportunity-records-bridge.js?v=20261122-discovery"></script>
 <script src="./phase2-ui.js?v=20261122-sender-name"></script>
 <script src="./email-outbox.js?v=20261215-outbox"></script>
+<script src="./members-admin.js?v=20261215-members"></script>
 </body></html>
 
