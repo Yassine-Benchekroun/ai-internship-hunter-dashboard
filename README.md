@@ -6,7 +6,7 @@ The three independent backend workers, configuration, safety gates, current vali
 
 ## Email Outbox and free automation
 
-Write emails or approve AI drafts, pick one of two dedicated sender accounts, attach a CV and choose the send time. A free GitHub Actions workflow (`.github/workflows/automation.yml`) sends due emails every 15 minutes and runs daily discovery. Setup steps: [docs/email-outbox.md](docs/email-outbox.md).
+Write emails or approve AI drafts, pick one of up to three dedicated sender accounts, attach a CV and choose the send time. A free GitHub Actions workflow (`.github/workflows/automation.yml`) sends due emails every 15 minutes and runs daily discovery. Setup steps: [docs/email-outbox.md](docs/email-outbox.md).
 
 ## Invited members
 

@@ -1,4 +1,4 @@
-// Email Outbox: the owner writes emails or takes AI drafts, picks one of two
+// Email Outbox: the owner writes emails or takes AI drafts, picks one of up to three
 // dedicated sender accounts, attaches a CV and chooses the send time.
 // The browser only schedules. A GitHub Actions job sends due emails.
 // Mailbox passwords are never entered here; they live in GitHub secrets.
@@ -11,7 +11,7 @@
     : null;
   var BUCKET = 'application-files';
 
-  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], files: [] };
+  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], files: [], openSlots: [], pending: false, retries: 0 };
 
   function h(v) { return esc(v); }
 
@@ -26,15 +26,28 @@
     var user = result && result.data && result.data.session && result.data.session.user;
     if (!user) return null;
     var allowed = typeof window.AIH_isOwnerSession === 'function' ? window.AIH_isOwnerSession(user) : user.id === window.AIH_OWNER_USER_ID;
-    return allowed ? user.id : null;
+    if (allowed) return user.id;
+    // Signed in, but the dashboard is still checking the invite. Try again
+    // shortly instead of showing "sign in" to a signed-in owner.
+    if (window.__AIH_MEMBERSHIP_ENFORCED && !window.__AIH_MEMBER_ACCESS) outbox.pending = true;
+    return null;
   }
 
   async function loadOutbox() {
     if (outbox.loading) return;
     outbox.loading = true; outbox.error = '';
     try {
+      outbox.pending = false;
       outbox.userId = await ownerId();
-      if (!outbox.userId) { outbox.loaded = true; return; }
+      if (!outbox.userId) {
+        if (outbox.pending && outbox.retries < 40) {
+          outbox.retries++;
+          setTimeout(function () { if (state.route === 'emails') loadOutbox(); }, 500);
+          return;
+        }
+        outbox.loaded = true; return;
+      }
+      outbox.retries = 0;
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
@@ -87,17 +100,60 @@
     send_failed: 'Sending failed'
   };
 
+  var MAX_SENDERS = 3;
+  var SLOTS = [1, 2, 3];
+
+  // Saved senders, plus any empty forms the owner opened with "Add sender".
+  function visibleSlots() {
+    var shown = SLOTS.filter(function (slot) { return sender(slot) || outbox.openSlots.indexOf(slot) >= 0; });
+    if (!shown.length) shown = [1];
+    return shown;
+  }
+
+  function senderRowHTML(slot) {
+    var s = sender(slot) || {};
+    return '<div class="form-grid" style="margin-top:10px">' +
+      '<div class="field"><label for="outbox-sender-' + slot + '-email">Sender ' + slot + ' email</label><input class="input" id="outbox-sender-' + slot + '-email" type="email" value="' + h(s.email_address || '') + '" placeholder="applications' + slot + '@gmail.com"/></div>' +
+      '<div class="field"><label for="outbox-sender-' + slot + '-name">Name shown to recipients</label><input class="input" id="outbox-sender-' + slot + '-name" value="' + h(s.display_name || state.senderIdentityName || '') + '"/></div>' +
+      '<div class="field"><label for="outbox-sender-' + slot + '-limit">Max emails per day</label><input class="input" id="outbox-sender-' + slot + '-limit" type="number" min="1" max="100" value="' + h(s.daily_limit || 15) + '"/></div>' +
+      '<div class="field"><label>&nbsp;</label><div style="display:flex;gap:8px">' +
+        '<button class="btn small primary" onclick="AIH_outbox.saveSender(' + slot + ')">Save sender ' + slot + '</button>' +
+        (s.email_address ? '<button class="btn small ghost" onclick="AIH_outbox.removeSender(' + slot + ')">Remove</button>'
+          : (slot !== 1 || outbox.openSlots.indexOf(slot) >= 0 ? '<button class="btn small ghost" onclick="AIH_outbox.closeSlot(' + slot + ')">Cancel</button>' : '')) +
+      '</div></div>' +
+      '</div>';
+  }
+
   function sendersHTML() {
-    return '<div class="panel"><div class="panel-head"><div><div class="panel-title">Sender accounts</div><div class="panel-kicker">Two mailboxes used only for applications. Passwords are stored as GitHub secrets SENDER_1_APP_PASSWORD and SENDER_2_APP_PASSWORD, never here.</div></div></div>' +
-      [1, 2].map(function (slot) {
-        var s = sender(slot) || {};
-        return '<div class="form-grid" style="margin-top:10px">' +
-          '<div class="field"><label for="outbox-sender-' + slot + '-email">Sender ' + slot + ' email</label><input class="input" id="outbox-sender-' + slot + '-email" type="email" value="' + h(s.email_address || '') + '" placeholder="applications' + slot + '@gmail.com"/></div>' +
-          '<div class="field"><label for="outbox-sender-' + slot + '-name">Name shown to recipients</label><input class="input" id="outbox-sender-' + slot + '-name" value="' + h(s.display_name || state.senderIdentityName || '') + '"/></div>' +
-          '<div class="field"><label for="outbox-sender-' + slot + '-limit">Max emails per day</label><input class="input" id="outbox-sender-' + slot + '-limit" type="number" min="1" max="100" value="' + h(s.daily_limit || 15) + '"/></div>' +
-          '<div class="field"><label>&nbsp;</label><button class="btn small primary" onclick="AIH_outbox.saveSender(' + slot + ')">Save sender ' + slot + '</button></div>' +
-          '</div>';
-      }).join('') + '</div>';
+    var shown = visibleSlots();
+    var canAdd = shown.length < MAX_SENDERS;
+    return '<div class="panel"><div class="panel-head"><div><div class="panel-title">Sender accounts (' + shown.filter(sender).length + ' of ' + MAX_SENDERS + ')</div><div class="panel-kicker">Up to three mailboxes used only for applications. Each password is stored only as the GitHub secret SENDER_&lt;number&gt;_APP_PASSWORD, never here.</div></div>' +
+      (canAdd ? '<button class="btn small" onclick="AIH_outbox.addSender()">' + icon('plus') + ' Add sender</button>' : '') + '</div>' +
+      shown.map(senderRowHTML).join('') + '</div>';
+  }
+
+  function addSender() {
+    var free = SLOTS.filter(function (slot) { return visibleSlots().indexOf(slot) < 0; });
+    if (!free.length) { toast('You can have at most ' + MAX_SENDERS + ' sender accounts.', true); return; }
+    outbox.openSlots.push(free[0]);
+    rerender();
+  }
+
+  function closeSlot(slot) {
+    outbox.openSlots = outbox.openSlots.filter(function (s) { return s !== slot; });
+    rerender();
+  }
+
+  function removeSender(slot) {
+    var s = sender(slot);
+    if (!s) return closeSlot(slot);
+    confirmModal('Remove sender ' + slot + '?', 'Scheduled emails from ' + s.email_address + ' will fail with "sender not set up" until you add it again. You can also delete its GitHub secrets.', 'Remove', async function () {
+      var result = await client.from('email_sender_accounts').delete().eq('slot', slot).eq('user_id', outbox.userId);
+      if (result.error) { toast('Could not remove the sender.', true); return; }
+      outbox.openSlots = outbox.openSlots.filter(function (x) { return x !== slot; });
+      toast('Sender ' + slot + ' removed.');
+      outbox.loaded = false; loadOutbox();
+    });
   }
 
   function draftsHTML() {
@@ -132,7 +188,9 @@
     var intro = pageIntro('Scheduled sending', 'Email Outbox', 'Write emails or approve AI drafts, choose the sender account and the exact time. You stay in control of every send.',
       '<button class="btn primary" onclick="AIH_outbox.compose({})">' + icon('plus') + ' New email</button>');
     if (!client) return intro + '<div class="notice">Cloud backend is not configured.</div>';
-    if (!outbox.loaded) { setTimeout(loadOutbox, 0); return intro + '<div class="empty-state">Loading outbox…</div>'; }
+    // The dashboard confirmed the owner after this page first loaded: reload.
+    if (outbox.loaded && !outbox.userId && window.__AIH_OWNER_SESSION) outbox.loaded = false;
+    if (!outbox.loaded) { if (!outbox.pending) setTimeout(loadOutbox, 0); return intro + '<div class="empty-state">Loading outbox…</div>'; }
     if (outbox.error) return intro + '<div class="notice">' + h(outbox.error) + '</div>';
     if (!outbox.userId) return intro + '<div class="notice">Sign in as the owner to manage scheduled emails.</div>';
     return intro + sendersHTML() + draftsHTML() + emailsHTML();
@@ -143,7 +201,7 @@
     var existing = options.emailId ? outbox.emails.find(function (e) { return e.id === options.emailId; }) : null;
     var draft = options.draftId ? outbox.drafts.find(function (d) { return d.id === options.draftId; }) : null;
     var v = existing || {
-      sender_slot: 1,
+      sender_slot: (outbox.senders[0] && outbox.senders[0].slot) || 1,
       recipient: draft ? draft.recipient || '' : '',
       subject: draft ? draft.subject || '' : '',
       body: draft ? draft.body || '' : '',
@@ -154,7 +212,7 @@
       var path = outbox.userId + '/' + f.name;
       return '<option value="' + h(path) + '"' + (v.attachment_path === path ? ' selected' : '') + '>' + h(f.name.replace(/^[0-9a-f-]{36}-/, '')) + '</option>';
     }).join('');
-    var senderOptions = [1, 2].map(function (slot) {
+    var senderOptions = SLOTS.map(function (slot) {
       var s = sender(slot);
       return '<option value="' + slot + '"' + (Number(v.sender_slot) === slot ? ' selected' : '') + (s ? '' : ' disabled') + '>' + h(s ? s.email_address : 'Sender ' + slot + ' (not set up)') + '</option>';
     }).join('');
@@ -253,6 +311,10 @@
   routeHTML = function () { return state.route === 'emails' ? outboxHTML() : previousRouteHTML(); };
   if (client) client.auth.onAuthStateChange(function () { outbox.loaded = false; if (state.route === 'emails') rerender(); });
 
-  window.AIH_outbox = { compose: compose, saveCompose: saveCompose, saveSender: saveSender, cancel: cancel, remove: remove, reload: function () { outbox.loaded = false; loadOutbox(); } };
+  window.AIH_outbox = { compose: compose, saveCompose: saveCompose, saveSender: saveSender, addSender: addSender, closeSlot: closeSlot, removeSender: removeSender, cancel: cancel, remove: remove, reload: function () { outbox.loaded = false; loadOutbox(); } };
+  // The dashboard can render before this file loads. Refresh the sidebar so
+  // the Email Outbox link appears without a page reload.
+  var sidebar = document.getElementById('sidebar');
+  if (sidebar && typeof sidebarHTML === 'function') sidebar.innerHTML = sidebarHTML();
   if (state.route === 'emails' && typeof render === 'function') render();
 })();
