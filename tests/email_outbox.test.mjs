@@ -193,3 +193,31 @@ test('automation workflow never prints secrets and keeps the schedule alive', as
   const script = await readFile('scripts/send-due-emails.mjs', 'utf8');
   assert.doesNotMatch(script, /console\.log\([^)]*(recipient|subject|body|sender_address)/);
 });
+
+test('outbox waits for the invite check instead of asking a signed-in owner to sign in', async () => {
+  const { context } = await loadUi({ email_sender_accounts: [{ slot: 1, email_address: 'apps1@example.org', daily_limit: 10 }], scheduled_emails: [], email_drafts: [] });
+  // Invite check still running: membership enforced, access not loaded yet.
+  context.__AIH_MEMBERSHIP_ENFORCED = true;
+  context.__AIH_MEMBER_ACCESS = null;
+  context.AIH_isOwnerSession = () => Boolean(context.__AIH_MEMBER_ACCESS);
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(context.routeHTML(), /Loading outbox/);
+  assert.doesNotMatch(context.routeHTML(), /Sign in as the owner/);
+  context.__AIH_MEMBER_ACCESS = { member: true, role: 'admin' };
+  context.__AIH_OWNER_SESSION = { id: OWNER };
+  await new Promise((r) => setTimeout(r, 600));
+  assert.match(context.routeHTML(), /apps1@example.org/);
+});
+
+test('outbox reloads when the owner is confirmed after a signed-out first load', async () => {
+  const { context } = await loadUi({ email_sender_accounts: [{ slot: 1, email_address: 'apps1@example.org', daily_limit: 10 }], scheduled_emails: [], email_drafts: [] });
+  context.AIH_isOwnerSession = () => Boolean(context.__AIH_OWNER_SESSION);
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(context.routeHTML(), /Sign in as the owner/);
+  context.__AIH_OWNER_SESSION = { id: OWNER };
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(context.routeHTML(), /apps1@example.org/);
+});
