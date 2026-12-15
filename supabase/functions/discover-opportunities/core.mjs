@@ -109,6 +109,21 @@ export const MATCH_THRESHOLD = 70;
 export function classifyOpportunity(score) {
   return score >= MATCH_THRESHOLD ? 'top' : 'lower';
 }
+// Weights: technical 40, topic 25, projects 20, education 15 (total 100).
+// Eligibility and access are shown as explanations only: they can't be
+// established from a posting, and scoring them as 0 used to cap every match
+// at 90 and push real matches under the fixed 70 cutoff.
+// The score only reads verified facts; it never turns a missing skill into a
+// claim. Missing evidence on the posting side is scored as neutral, not zero.
+const TOPICS = ['Machine Learning','Deep Learning','Computer Vision','NLP','Robotics','Data Science'];
+const TOPIC_HINTS = {
+  'Machine Learning': /\b(?:machine learning|ml|scikit-learn|supervised learning|unsupervised learning|artificial intelligence|ai)\b/i,
+  'Deep Learning': /\b(?:deep learning|neural networks?|pytorch|tensorflow|keras)\b/i,
+  'Computer Vision': /\b(?:computer vision|opencv|image (?:processing|classification|segmentation)|object detection)\b/i,
+  'NLP': /\b(?:nlp|natural language|language models?|llms?|transformers?)\b/i,
+  'Robotics': /\b(?:robotics?|ros|arduino|embedded)\b/i,
+  'Data Science': /\b(?:data science|data analysis|pandas|numpy|data cleaning|data scraping|statistics)\b/i,
+};
 export function scoreOpportunity(opportunity, facts) {
   const verified = facts.filter(f => f.verification_status === 'verified');
   const requirementText = opportunity.requirements.join(' ');
@@ -116,23 +131,29 @@ export function scoreOpportunity(opportunity, facts) {
   const requested = [...new Set(vocabulary.filter(term => mentions(requirementText || fullText, term)).map(normalizeName))];
   const skills = verified.filter(f => ['skill','technology','framework','library'].includes(f.category));
   const matched = requested.filter(term => skills.some(f => normalizeName(f.name).toLowerCase() === term.toLowerCase()));
-  const topics = ['Machine Learning','Deep Learning','Computer Vision','NLP','Robotics','Data Science'].filter(term => mentions(fullText, term));
-  const relevantProjects = verified.filter(f => f.category === 'project' && [...matched, ...topics].some(term => mentions(`${f.name} ${f.description ?? ''}`, term)));
-  const matchedTopics = topics.filter(term => verified.some(f => mentions(`${f.name} ${f.description ?? ''}`, term)));
-  const degrees = ['bachelor', 'master', 'phd'].filter(term => mentions(requirementText, term));
+  const factText = (f) => `${f.name} ${f.description ?? ''}`;
+  const evidenceText = verified.map(factText).join(' \n ');
+  const topics = TOPICS.filter(term => mentions(fullText, term) || (term === 'Machine Learning' && /\b(?:AI|artificial intelligence)\b/i.test(fullText)));
+  const matchedTopics = topics.filter(term => TOPIC_HINTS[term].test(evidenceText));
+  const relevantProjects = verified.filter(f => f.category === 'project'
+    && ([...requested, ...topics].some(term => mentions(factText(f), term)) || topics.some(term => TOPIC_HINTS[term].test(factText(f)))));
+  const degreeTerms = { bachelor: /\b(?:bachelor|undergraduate|licence|BSc|B\.S\.)\b/i, master: /\b(?:master|graduate student|MSc|M\.S\.|engineering student|ingénieur)\b/i, phd: /\b(?:phd|ph\.d|doctoral)\b/i };
   const education = verified.filter(f => f.category === 'education');
-  const degreeMatch = degrees.some(term => education.some(f => mentions(`${f.name} ${f.description ?? ''}`, term)));
+  const educationText = education.map(factText).join(' ');
+  const degrees = Object.keys(degreeTerms).filter(term => degreeTerms[term].test(fullText));
+  const degreeMatch = degrees.some(term => degreeTerms[term].test(educationText));
   const breakdown = {
-    technical: requested.length ? Math.round(35 * matched.length / requested.length) : 0,
-    projects: Math.min(25, relevantProjects.length * 10),
-    topic: topics.length ? Math.round(20 * matchedTopics.length / topics.length) : 0,
-    education: degreeMatch ? 10 : 0, eligibility: 0, access: 0,
+    technical: requested.length ? Math.round(40 * matched.length / requested.length) : 20,
+    topic: topics.length ? Math.round(25 * matchedTopics.length / topics.length) : 12,
+    projects: Math.min(20, relevantProjects.length * 7),
+    education: degreeMatch ? 15 : (degrees.length || !education.length ? 0 : 8),
+    eligibility: 0, access: 0,
   };
-  const score = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
+  const score = Math.min(100, Object.values(breakdown).reduce((sum, value) => sum + value, 0));
   return { match_score: score, score_breakdown: { ...breakdown, explanation: {
     technical: { requested, matched }, projects: relevantProjects.map(f => f.name), topic: matchedTopics,
-    education: degreeMatch ? 'Degree wording overlaps; enrollment/graduation requirements require review.' : 'Not established',
-    eligibility: 'Not established; no work authorization inferred', access: 'Not established; target-country preference is not access evidence',
+    education: degreeMatch ? 'Degree wording overlaps; enrollment/graduation requirements require review.' : (degrees.length ? 'Requested degree level not found in verified education' : 'No degree level stated; partial credit for verified education'),
+    eligibility: 'Not scored; no work authorization inferred', access: 'Not scored; target-country preference is not access evidence',
   } }, verified_skills: matched, missing_skills: requested.filter(term => !matched.includes(term)), projects: relevantProjects.map(f => f.name),
   classification: classifyOpportunity(score) };
 }
