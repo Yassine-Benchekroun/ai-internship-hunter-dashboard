@@ -46,9 +46,9 @@ ROLE_PATTERNS = [
     ("experience", r"experience|exp[ée]rience|employment|work|internship|stage|research"),
     ("education", r"education|formation|[ée]tudes|academic"),
 ]
-SELECT_ROLES = {"experience": 3, "projects": 3}
+SELECT_ROLES = {"experience": 2, "projects": 2}
 # Projects-only CVs (no experience section) keep a few more projects.
-PROJECTS_ONLY_MAX = 4
+PROJECTS_ONLY_MAX = 3
 # Skills groups that are never pruned or reordered.
 KEEP_GROUP_RE = re.compile(r"soft skills|^interests?$|^centres d'int|^spoken languages?$", re.I)
 LANG_LABEL_RE = re.compile(r"^languages?$|^langues?$", re.I)
@@ -60,7 +60,7 @@ def keep_group(label, items):
     return bool(KEEP_GROUP_RE.search(label) or (LANG_LABEL_RE.search(label) and SPOKEN_RE.search(" ".join(items))))
 STYLE_LEAD_RE = re.compile(r"\s*(?:\\(?:small|footnotesize|scriptsize|normalsize|large|Large|itshape|bfseries|rmfamily|sffamily)(?![A-Za-z])\s*)*")
 PAGE_BREAK_RE = re.compile(r"\\(?:newpage|clearpage|pagebreak)(?![A-Za-z])")
-DEFAULT_MAX_BULLETS = 4
+DEFAULT_MAX_BULLETS = 2
 
 
 # --------------------------------------------------------------------------
@@ -510,8 +510,9 @@ Rules:
 2. For each section marked SELECT, pick the entries most relevant to the job (at most the limit shown), most relevant first.
 3. For each picked entry, pick its most relevant bullets by number (at most the limit shown), most relevant first. You may reword a bullet so it uses the job's vocabulary, but it must say the same thing. Keep it short.
 4. Rewrite each summary field in at most 2 sentences, using only facts from the CV, aimed at this job.
-5. For each skills group, list the group's items that matter most for this job, most relevant first. Only use items already in that group.
-6. Write in the language of the MASTER CV. Answer with JSON only."""
+5. List only the skills groups that matter for this job (groups you leave out may be removed to fit the page). For each, list the group's items that matter most, most relevant first. Only use items already in that group.
+6. The tailored CV must fit on ONE page: prefer fewer, stronger entries and bullets, and keep skills lists short.
+7. Write in the language of the MASTER CV. Answer with JSON only."""
 
 
 def master_view(form):
@@ -744,6 +745,7 @@ def apply_plan(form, plan):
                 chosen.append(raw)
         if chosen:
             g["items"] = chosen
+            g["picked"] = True
     strip_page_breaks(out)
     return out, report
 
