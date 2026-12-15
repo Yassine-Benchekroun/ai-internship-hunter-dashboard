@@ -1,0 +1,80 @@
+\documentclass[letterpaper,11pt]{article}
+\usepackage{enumitem}
+\newcommand{\resumeItem}[1]{\item\small{{#1 \vspace{-2pt}}}}
+\newcommand{\resumeSubheading}[4]{\item #1 #2 #3 #4}
+\newcommand{\resumeProjectHeading}[2]{\item #1 #2}
+\newcommand{\resumeSubHeadingListStart}{\begin{itemize}}
+\newcommand{\resumeSubHeadingListEnd}{\end{itemize}}
+\newcommand{\resumeItemListStart}{\begin{itemize}}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+\begin{document}
+\begin{center}
+    \textbf{\Huge \scshape Jane Doe} \\ \vspace{1pt}
+    \small 123-456-7890 $|$ \href{mailto:x@y.com}{\underline{x@y.com}}
+\end{center}
+
+\section{Summary}
+AI engineering student focused on computer vision and \textbf{deep learning}.
+
+%-----------EDUCATION-----------
+\section{Education}
+  \resumeSubHeadingListStart
+    \resumeSubheading
+      {Euromed University}{Fes, Morocco}
+      {Engineering degree in AI}{Sep. 2022 -- June 2027}
+  \resumeSubHeadingListEnd
+
+\section{Experience}
+  \resumeSubHeadingListStart
+
+    \resumeSubheading
+      {ML Intern}{June 2025 -- Aug 2025}
+      {Acme Labs}{Rabat, Morocco}
+      \resumeItemListStart
+        \resumeItem{Trained a 3D CNN in \textbf{PyTorch} reaching 92\% accuracy on CT scans}
+        \resumeItem{Built a data pipeline with Python and OpenCV}
+        \resumeItem{Wrote documentation}
+      \resumeItemListEnd
+
+% -----------Multiple Positions Heading-----------
+%    \resumeSubSubheading
+%     {Old}{Old}
+    \resumeSubheading
+      {Web Developer}{Jan 2024 -- May 2024}
+      {Startup X}{Remote}
+      \resumeItemListStart
+        \resumeItem{Built a React dashboard used by 200 users}
+        \resumeItem{Set up CI with GitHub Actions}
+      \resumeItemListEnd
+
+  \resumeSubHeadingListEnd
+
+\section{Projects}
+    \resumeSubHeadingListStart
+      \resumeProjectHeading
+          {\textbf{Landmark Detection} $|$ \emph{PyTorch, U-Net}}{2025}
+          \resumeItemListStart
+            \resumeItem{Detected 19 cephalometric landmarks with a U-Net heatmap model}
+            \resumeItem{Reached 1.2 mm mean radial error}
+          \resumeItemListEnd
+      \resumeProjectHeading
+          {\textbf{Calculator} $|$ \emph{Java}}{2023}
+          \resumeItemListStart
+            \resumeItem{Built a scientific calculator in Java Swing}
+          \resumeItemListEnd
+    \resumeSubHeadingListEnd
+
+\section{Technical Skills}
+ \begin{itemize}[leftmargin=0.15in, label={}]
+    \small{\item{
+     \textbf{Languages}{: Python, Java, C++, SQL} \\
+     \textbf{Frameworks}{: PyTorch, React, OpenCV, FastAPI} \\
+    }}
+ \end{itemize}
+
+\section{Awards}
+\begin{itemize}
+  \item First place, hackathon 2024
+\end{itemize}
+
+\end{document}

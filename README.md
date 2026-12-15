@@ -8,6 +8,10 @@ The three independent backend workers, configuration, safety gates, current vali
 
 Write emails or approve AI drafts, pick one of up to three dedicated sender accounts, attach a CV and choose the send time. A free GitHub Actions workflow (`.github/workflows/automation.yml`) sends due emails every 15 minutes and runs daily discovery. Setup steps: [docs/email-outbox.md](docs/email-outbox.md).
 
+## CV Studio
+
+Import your master CV as LaTeX. For each opportunity a free open model (Qwen3 via Ollama in GitHub Actions) picks and rewords only what is relevant, a fact check reverts anything not in your CV, the design stays exactly the same, and the PDF is attached to the matching email. Optional fine-tuning on Google Colab. See [docs/cv-studio.md](docs/cv-studio.md).
+
 ## Invited members
 
 Only accounts the admin invites can use private data, the workers and AI model credits. Admins manage members, model access and monthly credit limits on the Members page. See [docs/invited-members.md](docs/invited-members.md).
