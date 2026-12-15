@@ -61,6 +61,10 @@ def keep_group(label, items):
 STYLE_LEAD_RE = re.compile(r"\s*(?:\\(?:small|footnotesize|scriptsize|normalsize|large|Large|itshape|bfseries|rmfamily|sffamily)(?![A-Za-z])\s*)*")
 PAGE_BREAK_RE = re.compile(r"\\(?:newpage|clearpage|pagebreak)(?![A-Za-z])")
 DEFAULT_MAX_BULLETS = 2
+# The model may propose a few more entries than fit; the page optimizer picks.
+CANDIDATE_EXTRA = 2
+CHARS_PER_LINE = 105
+HEAD_LINES = 2
 
 
 # --------------------------------------------------------------------------
@@ -507,11 +511,11 @@ def render(form):
 SYSTEM_PROMPT = """You tailor a student's CV to one job or research opportunity.
 Rules:
 1. Use only facts written in the MASTER CV. Never add a tool, skill, number, employer, title, date or result that the CV does not state for that entry.
-2. For each section marked SELECT, pick the entries most relevant to the job (at most the limit shown), most relevant first.
-3. For each picked entry, pick its most relevant bullets by number (at most the limit shown), most relevant first. You may reword a bullet so it uses the job's vocabulary, but it must say the same thing. Keep it short.
+2. For each section marked SELECT, list the entries relevant to the job (at most the candidate limit shown), most relevant first, each with a relevance score from 0 to 10.
+3. For each listed entry, list its relevant bullets by number, most relevant first, each with a score from 0 to 10. You may reword a bullet so it uses the job's vocabulary, but it must say the same thing. Keep it short.
 4. Rewrite each summary field in at most 2 sentences, using only facts from the CV, aimed at this job.
 5. List only the skills groups that matter for this job (groups you leave out may be removed to fit the page). For each, list the group's items that matter most, most relevant first. Only use items already in that group.
-6. The tailored CV must fit on ONE page: prefer fewer, stronger entries and bullets, and keep skills lists short.
+6. The tailored CV must fit on ONE page. An optimizer keeps the highest-scoring entries and bullets that fit, so score honestly and keep skills lists short.
 7. Write in the language of the MASTER CV. Answer with JSON only."""
 
 
@@ -531,7 +535,7 @@ def master_view(form):
                 if not g.get("keep"):
                     lines.append(f"[{g['id']}] {g['label']}: " + ", ".join(latex_to_text(x) for x in g["items"]))
         elif s["kind"] == "entries" and s["tailor"] == "select":
-            lines.append(f"## SELECT {s['title']} (at most {s['max_entries']} entries, at most {s['max_bullets']} bullets each)")
+            lines.append(f"## SELECT {s['title']} (list at most {s['max_entries'] + CANDIDATE_EXTRA} candidates; the CV keeps at most {s['max_entries']} entries, {s['max_bullets']} bullets each)")
             for e in s["entries"]:
                 head = " | ".join(f for f in e["fields"] if f)
                 lines.append(f"[{e['id']}] {head}")
@@ -581,12 +585,14 @@ def plan_schema(form):
     summary_ids = [f["id"] for s in form["sections"] if s["kind"] == "text" and not s.get("hidden") for f in s["fields"]]
     props = {
         "entries": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["id", "bullets"],
+            "type": "object", "additionalProperties": False, "required": ["id", "score", "bullets"],
             "properties": {
                 "id": {"type": "string", "enum": entry_ids or ["none"]},
+                "score": {"type": "integer", "minimum": 0, "maximum": 10},
                 "bullets": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": False, "required": ["n", "text"],
-                    "properties": {"n": {"type": "integer", "minimum": 0}, "text": {"type": "string"}}}}}}},
+                    "type": "object", "additionalProperties": False, "required": ["n", "score", "text"],
+                    "properties": {"n": {"type": "integer", "minimum": 0}, "score": {"type": "integer", "minimum": 0, "maximum": 10},
+                                   "text": {"type": "string"}}}}}}},
     }
     required = ["entries"]
     if group_ids:
@@ -649,8 +655,85 @@ def form_text(form):
     return latex_to_text(render(form)[len(form["preamble"]):]) + " " + latex_to_text(form["preamble"])
 
 
+def _score(value, rank):
+    """A 0-10 relevance score; missing or invalid scores follow the order."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) == float("inf"):
+        return max(0, 10 - rank)
+    return int(min(10, max(0, round(value))))
+
+
+def _lines(text):
+    return -(-len(latex_to_text(text)) // CHARS_PER_LINE) or 1
+
+
+def optimize(form, budget=None):
+    """Operations-research step: a multiple-choice knapsack. For each candidate
+    entry choose to leave it out or keep its k best bullets; maximise the
+    relevance scores within the per-section limits and a line budget (None =
+    no budget). Exact (exhaustive with pruning), so the same input always
+    gives the same CV. Returns {"form", "cost", "value"} or None if the
+    minimum content does not fit the budget."""
+    out = copy.deepcopy(form)
+    sections = [s for s in out["sections"] if s["kind"] == "entries" and s["tailor"] == "select" and not s.get("hidden")]
+    minimum = 2 if len(sections) == 1 else 1
+    items = []  # (section index, entry, options)
+    for si, s in enumerate(sections):
+        for e in s["entries"]:
+            order = sorted(range(len(e["bullets"])), key=lambda i: (-e["bullets"][i].get("score", 0), i))
+            opts = []
+            ks = range(1, min(s["max_bullets"], len(order)) + 1) if order else [0]
+            for k in ks:
+                picks = order[:k]
+                value = 3 * e.get("score", 0) + sum(e["bullets"][i].get("score", 0) for i in picks) + 1
+                cost = HEAD_LINES + sum(_lines(e["bullets"][i]["text"]) for i in picks)
+                opts.append((value, cost, picks))
+            items.append((si, e, opts))
+    limit = float("inf") if budget is None else budget
+    best = {"value": -1, "cost": 0, "choice": None}
+    counts = [0] * len(sections)
+    need = [min(minimum, len(s["entries"])) for s in sections]
+    remaining = [sum(1 for it in items if it[0] == si) for si in range(len(sections))]
+    choice = []
+
+    def dfs(i, value, cost):
+        if i == len(items):
+            if all(counts[k] >= need[k] for k in range(len(sections))):
+                if value > best["value"] or (value == best["value"] and cost < best["cost"]):
+                    best.update(value=value, cost=cost, choice=list(choice))
+            return
+        si, e, opts = items[i]
+        remaining[si] -= 1
+        for opt in opts:
+            if counts[si] < sections[si]["max_entries"] and cost + opt[1] <= limit:
+                counts[si] += 1
+                choice.append(opt[2])
+                dfs(i + 1, value + opt[0], cost + opt[1])
+                choice.pop()
+                counts[si] -= 1
+        if counts[si] + remaining[si] >= need[si]:
+            choice.append(None)
+            dfs(i + 1, value, cost)
+            choice.pop()
+        remaining[si] += 1
+
+    dfs(0, 0, 0)
+    if best["choice"] is None:
+        return None
+    for si, s in enumerate(sections):
+        kept = []
+        for (sj, e, _), picks in zip(items, best["choice"]):
+            if sj == si and picks is not None:
+                ne = dict(e)
+                ne["bullets"] = [e["bullets"][i] for i in picks]
+                kept.append(ne)
+        kept.sort(key=lambda e: -e.get("score", 0))
+        s["entries"] = kept
+    return {"form": out, "cost": best["cost"], "value": best["value"]}
+
+
 def apply_plan(form, plan):
-    """Returns (tailored_form, report). Never trusts the plan."""
+    """Returns (candidate_form, report). Never trusts the plan. Entries and
+    bullets carry relevance scores; optimize() picks what goes on the page."""
     out = copy.deepcopy(form)
     report = {"dropped": [], "reverted": [], "fallbacks": []}
     plan = plan if isinstance(plan, dict) else {}
@@ -687,20 +770,21 @@ def apply_plan(form, plan):
         lst = picked.setdefault(s["id"], [])
         if any(x[0]["id"] == e["id"] for x in lst):
             continue
-        if len(lst) >= s["max_entries"]:
+        if len(lst) >= s["max_entries"] + CANDIDATE_EXTRA:
             report["dropped"].append({"entry": e["id"], "why": "over_limit"})
             continue
-        lst.append((e, item.get("bullets") or []))
+        lst.append((e, item.get("bullets") or [], _score(item.get("score"), len(lst))))
     for s in out["sections"]:
         if not (s["kind"] == "entries" and s["tailor"] == "select"):
             continue
         chosen = picked.get(s["id"])
         if not chosen:
             report["fallbacks"].append({"section": s["id"], "why": "no_entries_picked"})
-            chosen = [(e, None) for e in s["entries"][: s["max_entries"]]]
+            chosen = [(e, None, _score(None, i)) for i, e in enumerate(s["entries"][: s["max_entries"]])]
         new_entries = []
-        for e, bullets in chosen:
+        for e, bullets, escore in chosen:
             ne = dict(e)
+            ne["score"] = escore
             allowed = latex_to_text(e["head"] + " ".join(b["text"] for b in e["bullets"])) + " " + " ".join(e["fields"])
             seen, kept = set(), []
             for b in bullets or []:
@@ -708,11 +792,10 @@ def apply_plan(form, plan):
                 if not isinstance(n, int) or n < 0 or n >= len(e["bullets"]) or n in seen:
                     report["dropped"].append({"entry": e["id"], "bullet": n, "why": "unknown_bullet"})
                     continue
-                if len(kept) >= s["max_bullets"]:
-                    break
                 seen.add(n)
                 orig = e["bullets"][n]
                 nb = dict(orig)
+                nb["score"] = _score(b.get("score"), len(kept))
                 new = (b.get("text") or "").strip()
                 if new and re.sub(r"\s+", " ", new) != latex_to_text(orig["text"]):
                     bad = unsupported(new, allowed)
@@ -724,7 +807,7 @@ def apply_plan(form, plan):
             if not kept and e["bullets"]:
                 if bullets is not None:
                     report["fallbacks"].append({"entry": e["id"], "why": "no_bullets_picked"})
-                kept = [dict(x) for x in e["bullets"][: s["max_bullets"]]]
+                kept = [dict(x, score=_score(None, i)) for i, x in enumerate(e["bullets"][: s["max_bullets"]])]
             ne["bullets"] = kept
             new_entries.append(ne)
         s["entries"] = new_entries

@@ -24,6 +24,9 @@
   ];
   var SELECT_ROLES = { experience: 2, projects: 2 };
   var DEFAULT_MAX_BULLETS = 2;
+  var CANDIDATE_EXTRA = 2;
+  var CHARS_PER_LINE = 105;
+  var HEAD_LINES = 2;
   var PROJECTS_ONLY_MAX = 3;
   var KEEP_GROUP_RE = /soft skills|^interests?$|^centres d'int|^spoken languages?$/i;
   var LANG_LABEL_RE = /^languages?$|^langues?$/i;
@@ -435,11 +438,11 @@
     "You tailor a student's CV to one job or research opportunity.",
     'Rules:',
     '1. Use only facts written in the MASTER CV. Never add a tool, skill, number, employer, title, date or result that the CV does not state for that entry.',
-    '2. For each section marked SELECT, pick the entries most relevant to the job (at most the limit shown), most relevant first.',
-    '3. For each picked entry, pick its most relevant bullets by number (at most the limit shown), most relevant first. You may reword a bullet so it uses the job\'s vocabulary, but it must say the same thing. Keep it short.',
+    '2. For each section marked SELECT, list the entries relevant to the job (at most the candidate limit shown), most relevant first, each with a relevance score from 0 to 10.',
+    '3. For each listed entry, list its relevant bullets by number, most relevant first, each with a score from 0 to 10. You may reword a bullet so it uses the job\'s vocabulary, but it must say the same thing. Keep it short.',
     '4. Rewrite each summary field in at most 2 sentences, using only facts from the CV, aimed at this job.',
     '5. List only the skills groups that matter for this job (groups you leave out may be removed to fit the page). For each, list the group\'s items that matter most, most relevant first. Only use items already in that group.',
-    '6. The tailored CV must fit on ONE page: prefer fewer, stronger entries and bullets, and keep skills lists short.',
+    '6. The tailored CV must fit on ONE page. An optimizer keeps the highest-scoring entries and bullets that fit, so score honestly and keep skills lists short.',
     '7. Write in the language of the MASTER CV. Answer with JSON only.'
   ].join('\n');
 
@@ -455,7 +458,7 @@
         lines.push('## SKILLS: ' + s.title + ' (reorder and pick)');
         s.groups.forEach(function (g) { if (!g.keep) lines.push('[' + g.id + '] ' + g.label + ': ' + g.items.map(latexToText).join(', ')); });
       } else if (s.kind === 'entries' && s.tailor === 'select') {
-        lines.push('## SELECT ' + s.title + ' (at most ' + s.max_entries + ' entries, at most ' + s.max_bullets + ' bullets each)');
+        lines.push('## SELECT ' + s.title + ' (list at most ' + (s.max_entries + CANDIDATE_EXTRA) + ' candidates; the CV keeps at most ' + s.max_entries + ' entries, ' + s.max_bullets + ' bullets each)');
         s.entries.forEach(function (e) {
           lines.push('[' + e.id + '] ' + e.fields.filter(Boolean).join(' | '));
           e.bullets.forEach(function (b, i) { lines.push('  ' + i + '. ' + latexToText(b.text)); });
@@ -513,12 +516,14 @@
       props.summary = { type: 'object', additionalProperties: false, required: summaryIds, properties: sp };
     }
     props.entries = { type: 'array', items: {
-      type: 'object', additionalProperties: false, required: ['id', 'bullets'],
+      type: 'object', additionalProperties: false, required: ['id', 'score', 'bullets'],
       properties: {
         id: { type: 'string', enum: entryIds.length ? entryIds : ['none'] },
+        score: { type: 'integer', minimum: 0, maximum: 10 },
         bullets: { type: 'array', items: {
-          type: 'object', additionalProperties: false, required: ['n', 'text'],
-          properties: { n: { type: 'integer', minimum: 0 }, text: { type: 'string' } } } } } } };
+          type: 'object', additionalProperties: false, required: ['n', 'score', 'text'],
+          properties: { n: { type: 'integer', minimum: 0 }, score: { type: 'integer', minimum: 0, maximum: 10 },
+            text: { type: 'string' } } } } } } };
     var required = (summaryIds.length ? ['summary'] : []).concat(['entries']);
     if (groupIds.length) {
       props.skills = { type: 'array', items: {
@@ -570,6 +575,87 @@
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
   function squash(s) { return String(s).replace(/\s+/g, ' '); }
 
+  // Python's round(): halves go to the even neighbour.
+  function roundEven(x) {
+    var r = Math.round(x);
+    return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r;
+  }
+
+  function score(value, rank) {
+    if (typeof value !== 'number' || !isFinite(value)) return Math.max(0, 10 - rank);
+    return Math.min(10, Math.max(0, roundEven(value)));
+  }
+
+  function lineCount(text) { return Math.max(1, Math.ceil(latexToText(text).length / CHARS_PER_LINE)); }
+
+  // Operations-research step: a multiple-choice knapsack. For each candidate
+  // entry, leave it out or keep its k best bullets; maximise the relevance
+  // scores within the per-section limits and a line budget (null = none).
+  // Exact search, so the same input always gives the same CV.
+  function optimize(form, budget) {
+    var out = clone(form);
+    var sections = out.sections.filter(function (s) { return s.kind === 'entries' && s.tailor === 'select' && !s.hidden; });
+    var minimum = sections.length === 1 ? 2 : 1;
+    var items = [];
+    sections.forEach(function (s, si) {
+      s.entries.forEach(function (e) {
+        var order = e.bullets.map(function (_, i) { return i; }).sort(function (a, b) {
+          return ((e.bullets[b].score || 0) - (e.bullets[a].score || 0)) || a - b;
+        });
+        var opts = [];
+        var ks = [];
+        if (order.length) for (var k = 1; k <= Math.min(s.max_bullets, order.length); k++) ks.push(k); else ks.push(0);
+        ks.forEach(function (k) {
+          var picks = order.slice(0, k);
+          var value = 3 * (e.score || 0) + picks.reduce(function (t, i) { return t + (e.bullets[i].score || 0); }, 0) + 1;
+          var cost = HEAD_LINES + picks.reduce(function (t, i) { return t + lineCount(e.bullets[i].text); }, 0);
+          opts.push([value, cost, picks]);
+        });
+        items.push([si, e, opts]);
+      });
+    });
+    var limit = budget == null ? Infinity : budget;
+    var best = { value: -1, cost: 0, choice: null };
+    var counts = sections.map(function () { return 0; });
+    var need = sections.map(function (s) { return Math.min(minimum, s.entries.length); });
+    var remaining = sections.map(function (_, si) { return items.filter(function (it) { return it[0] === si; }).length; });
+    var choice = [];
+    function dfs(i, value, cost) {
+      if (i === items.length) {
+        if (counts.every(function (c, k) { return c >= need[k]; }) &&
+            (value > best.value || (value === best.value && cost < best.cost))) best = { value: value, cost: cost, choice: choice.slice() };
+        return;
+      }
+      var si = items[i][0], opts = items[i][2];
+      remaining[si]--;
+      opts.forEach(function (opt) {
+        if (counts[si] < sections[si].max_entries && cost + opt[1] <= limit) {
+          counts[si]++; choice.push(opt[2]);
+          dfs(i + 1, value + opt[0], cost + opt[1]);
+          choice.pop(); counts[si]--;
+        }
+      });
+      if (counts[si] + remaining[si] >= need[si]) { choice.push(null); dfs(i + 1, value, cost); choice.pop(); }
+      remaining[si]++;
+    }
+    dfs(0, 0, 0);
+    if (!best.choice) return null;
+    sections.forEach(function (s, si) {
+      var kept = [];
+      items.forEach(function (it, idx) {
+        var picks = best.choice[idx];
+        if (it[0] === si && picks !== null) {
+          var ne = Object.assign({}, it[1]);
+          ne.bullets = picks.map(function (i) { return it[1].bullets[i]; });
+          kept.push(ne);
+        }
+      });
+      kept.sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
+      s.entries = kept;
+    });
+    return { form: out, cost: best.cost, value: best.value };
+  }
+
   function applyPlan(form, plan) {
     var out = clone(form);
     var report = { dropped: [], reverted: [], fallbacks: [] };
@@ -602,19 +688,20 @@
       var s = byId[item.id][0], e = byId[item.id][1];
       var lst = picked[s.id] = picked[s.id] || [];
       if (lst.some(function (x) { return x[0].id === e.id; })) return;
-      if (lst.length >= s.max_entries) { report.dropped.push({ entry: e.id, why: 'over_limit' }); return; }
-      lst.push([e, Array.isArray(item.bullets) ? item.bullets : []]);
+      if (lst.length >= s.max_entries + CANDIDATE_EXTRA) { report.dropped.push({ entry: e.id, why: 'over_limit' }); return; }
+      lst.push([e, Array.isArray(item.bullets) ? item.bullets : [], score(item.score, lst.length)]);
     });
     out.sections.forEach(function (s) {
       if (!(s.kind === 'entries' && s.tailor === 'select')) return;
       var chosen = picked[s.id];
       if (!chosen || !chosen.length) {
         report.fallbacks.push({ section: s.id, why: 'no_entries_picked' });
-        chosen = s.entries.slice(0, s.max_entries).map(function (e) { return [e, null]; });
+        chosen = s.entries.slice(0, s.max_entries).map(function (e, i) { return [e, null, score(null, i)]; });
       }
       s.entries = chosen.map(function (pair) {
         var e = pair[0], bullets = pair[1];
         var ne = Object.assign({}, e);
+        ne.score = pair[2];
         var allowed = latexToText(e.head + e.bullets.map(function (b) { return b.text; }).join(' ')) + ' ' + e.fields.join(' ');
         var seen = new Set(), kept = [];
         for (var i = 0; bullets && i < bullets.length; i++) {
@@ -624,9 +711,9 @@
             report.dropped.push({ entry: e.id, bullet: n === undefined ? null : n, why: 'unknown_bullet' });
             continue;
           }
-          if (kept.length >= s.max_bullets) break;
           seen.add(n);
           var orig = e.bullets[n], nb = Object.assign({}, orig);
+          nb.score = score(b.score, kept.length);
           var nw = String(b.text || '').trim();
           if (nw && squash(nw) !== latexToText(orig.text)) {
             var bad = unsupported(nw, allowed);
@@ -637,7 +724,7 @@
         }
         if (!kept.length && e.bullets.length) {
           if (bullets) report.fallbacks.push({ entry: e.id, why: 'no_bullets_picked' });
-          kept = e.bullets.slice(0, s.max_bullets).map(function (x) { return Object.assign({}, x); });
+          kept = e.bullets.slice(0, s.max_bullets).map(function (x, i) { return Object.assign({}, x, { score: score(null, i) }); });
         }
         ne.bullets = kept;
         return ne;
@@ -687,7 +774,7 @@
 
   root.AIH_cvCore = {
     FORM_VERSION: FORM_VERSION, SYSTEM_PROMPT: SYSTEM_PROMPT,
-    parseMaster: parseMaster, render: render, masterView: masterView, jobText: jobText,
+    parseMaster: parseMaster, render: render, optimize: optimize, masterView: masterView, jobText: jobText,
     buildMessages: buildMessages, planSchema: planSchema, applyPlan: applyPlan, planIsClean: planIsClean,
     latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
   };
