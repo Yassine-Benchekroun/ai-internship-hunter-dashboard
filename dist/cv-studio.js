@@ -247,8 +247,20 @@
     pdf_upload_failed: 'PDF upload failed', monthly_credits_exhausted: 'Monthly AI credits used up',
     model_access_disabled: 'AI model access is off for this account', not_invited: 'Account not invited',
     tailor_interrupted: 'Run was interrupted', opportunity_missing: 'Opportunity was deleted',
-    cv_too_long: 'Could not fit on one page'
+    cv_too_long: 'Could not fit on one page', model_timeout: 'Model took too long', model_load_failed: 'Model failed to load in the runner',
+    model_unusable_plan: 'Model answer picked nothing from your CV'
   };
+
+  // Why the smaller fallback model made a CV instead of the main one.
+  var fallbackReasons = {
+    primary_timeout: 'main model too slow', primary_not_found: 'main model missing', primary_load_failed: 'main model failed to load',
+    primary_bad_json: 'main model answer broken', primary_unusable_plan: 'main model answer unusable', time_budget: 'run almost out of time'
+  };
+  function modelSummary(j) {
+    if (!j.model) return '';
+    var why = j.report && j.report.fallback_reason;
+    return ' · ' + j.model + (why ? ' (fallback: ' + (fallbackReasons[why] || why) + ')' : '');
+  }
 
   function guardSummary(report) {
     if (!report) return '';
@@ -273,7 +285,7 @@
     return head + '<div class="table-wrap"><table><thead><tr><th>Created</th><th>Opportunity</th><th>Status</th><th>Details</th><th></th></tr></thead><tbody>' +
       studio.jobs.map(function (j) {
         var o = j.opportunity_records || {};
-        var detail = j.status === 'failed' ? (jobErrors[j.error] || 'Error') : j.status === 'done' ? guardSummary(j.report) + (j.model ? ' · ' + j.model : '') : j.mode === 'render' ? 'Rebuild from your edits' : '';
+        var detail = j.status === 'failed' ? (jobErrors[j.error] || 'Error') : j.status === 'done' ? guardSummary(j.report) + modelSummary(j) : j.mode === 'render' ? 'Rebuild from your edits' : '';
         return '<tr><td>' + h(new Date(j.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) + '</td><td>' + h(o.organization || '—') + '<div class="table-secondary">' + h(o.position || '') + '</div></td>' +
           '<td><span class="pill">' + h(jobLabels[j.status] || j.status) + '</span></td><td class="table-secondary">' + h(detail) + '</td><td>' +
           (j.status === 'done' ? '<button class="btn small primary" onclick="AIH_cvStudio.openPdf(\'' + h(j.id) + '\')">PDF</button> <button class="btn small ghost" onclick="AIH_cvStudio.downloadTex(\'' + h(j.id) + '\')">.tex</button> ' : '') +

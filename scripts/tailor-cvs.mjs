@@ -20,7 +20,16 @@ const env = process.env;
 const SUPABASE_URL = (env.SUPABASE_URL || '').replace(/\/$/, '');
 const SERVICE_KEY = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || '';
 const OLLAMA = (env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/$/, '');
-const MODEL = env.CV_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
+// Main model and the smaller one used when it cannot answer in time.
+const PRIMARY = env.CV_MODEL || 'qwen3:14b';
+// CV_FALLBACK_MODEL=none turns the fallback off.
+const FALLBACK = env.CV_FALLBACK_MODEL === 'none' ? '' : env.CV_FALLBACK_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
+const minutes = (v, d, lo, hi) => Math.min(Math.max(Number(v || d), lo), hi) * 60 * 1000;
+const PRIMARY_TIMEOUT_MS = minutes(env.CV_PRIMARY_TIMEOUT_MIN, 8, 1, 30);
+const FALLBACK_TIMEOUT_MS = minutes(env.CV_FALLBACK_TIMEOUT_MIN, 6, 1, 30);
+const RUN_BUDGET_MS = minutes(env.CV_RUN_BUDGET_MIN, 50, 5, 300);
+// Time one CV needs after the model answered (compiles, upload).
+const FINISH_MS = 4 * 60 * 1000;
 const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
 const LATEX = env.LATEX_ENGINE || 'tectonic';
 const PAGE_LIMIT = Math.min(Math.max(Number(env.CV_PAGE_LIMIT || 1), 1), 3);
@@ -42,32 +51,112 @@ export function thinkOption(model) {
   return /^qwen3:(0\.6|1\.7|4|8|14|32)b(-q\w+)?$/.test(model) ? { think: false } : {};
 }
 
-export async function askModel(messages, schema, { model = MODEL, fetchImpl = fetch } = {}) {
-  let lastError = 'model_bad_json';
+// One model answer as JSON. Two tries when the answer is not valid JSON, all
+// within timeoutMs. Error codes: model_timeout, model_not_found (404),
+// model_load_failed (Ollama answered with an error, e.g. out of memory),
+// model_unavailable (Ollama not reachable), model_bad_json.
+export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 1000, fetchImpl = fetch, now = Date.now } = {}) {
+  const end = now() + timeoutMs;
   for (let attempt = 0; attempt < 2; attempt++) {
-    let response;
+    const left = end - now();
+    if (left <= 0) throw new JobError('model_timeout');
+    let response, data;
     try {
       response = await fetchImpl(`${OLLAMA}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model, messages, format: schema, stream: false, ...thinkOption(model),
-          options: { temperature: 0.2, num_ctx: 8192, num_predict: 1500 }
+          options: { temperature: 0.2, num_ctx: 8192, num_predict: 2000 }
         }),
-        signal: AbortSignal.timeout(15 * 60 * 1000)
+        signal: AbortSignal.timeout(left)
       });
-    } catch {
-      throw new JobError('model_unavailable');
+      if (response.ok) data = await response.json();
+    } catch (error) {
+      throw new JobError(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'model_timeout' : 'model_unavailable');
     }
-    if (!response.ok) throw new JobError(response.status === 404 ? 'model_not_found' : 'model_unavailable');
-    const data = await response.json();
+    if (!response.ok) throw new JobError(response.status === 404 ? 'model_not_found' : 'model_load_failed');
     try {
       return JSON.parse(data?.message?.content || '');
-    } catch {
-      lastError = 'model_bad_json';
-    }
+    } catch { /* try again */ }
   }
-  throw new JobError(lastError);
+  throw new JobError('model_bad_json');
+}
+
+// Downloads a registry model the first time it is needed (the fallback is
+// only pulled when it is used).
+export async function pullModel(model, { fetchImpl = fetch } = {}) {
+  try {
+    const response = await fetchImpl(`${OLLAMA}/api/pull`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, stream: false }), signal: AbortSignal.timeout(15 * 60 * 1000)
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+// Frees the main model's memory once the run has switched to the fallback.
+async function unloadModel(model, fetchImpl = fetch) {
+  try {
+    await fetchImpl(`${OLLAMA}/api/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, keep_alive: 0 }), signal: AbortSignal.timeout(60000)
+    });
+  } catch { /* not loaded */ }
+}
+
+// A plan is usable when it names at least one entry of the CV (or the CV has
+// nothing to select).
+export function usablePlan(form, plan) {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return false;
+  const ids = new Set(form.sections.filter((s) => s.kind === 'entries' && s.tailor === 'select' && !s.hidden).flatMap((s) => s.entries.map((e) => e.id)));
+  if (!ids.size) return true;
+  return Array.isArray(plan.entries) && plan.entries.some((e) => e && ids.has(e.id));
+}
+
+// Chooses which model answers. The main model (14B) is used unless:
+//  - it gave no answer within the time limit (8 min) -> the 4B for the rest of the run;
+//  - it is missing or failed to load (e.g. out of memory) -> the 4B for the rest of the run;
+//  - its answer was broken JSON twice or named no entry -> the 4B redoes this CV;
+//  - the run is close to its time limit -> the 4B for the remaining CVs.
+// Each answer says which model gave it and why the fallback was used.
+export function createRouter({
+  primary = PRIMARY, fallback = FALLBACK, ask, pull = pullModel, unload = unloadModel,
+  deadline = Infinity, now = Date.now, primaryTimeoutMs = PRIMARY_TIMEOUT_MS, fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
+}) {
+  const state = { off: null, pulled: false };
+  const switchOff = async (why) => { state.off = why; await unload(primary); };
+  return {
+    state,
+    async plan(form, messages, schema, charge) {
+      let why = state.off;
+      if (!why && fallback && deadline - now() < primaryTimeoutMs + FINISH_MS) await switchOff(why = 'time_budget');
+      if (!why) {
+        await charge();
+        try {
+          const plan = await ask(primary, messages, schema, primaryTimeoutMs);
+          if (usablePlan(form, plan)) return { plan, model: primary, fallback_reason: null };
+          why = 'primary_unusable_plan';
+        } catch (error) {
+          const code = error instanceof JobError ? error.code : '';
+          if (code === 'model_timeout') await switchOff(why = 'primary_timeout');
+          else if (code === 'model_not_found' || code === 'model_load_failed') await switchOff(why = 'primary_' + code.slice(6));
+          else if (code === 'model_bad_json') why = 'primary_bad_json';
+          else throw error;
+          if (!fallback) throw error;
+        }
+        if (!fallback) throw new JobError('model_unusable_plan');
+      }
+      // Registry tags are pulled on first use; custom models are created by the workflow.
+      if (!state.pulled) { state.pulled = true; if (fallback.includes(':')) await pull(fallback); }
+      await charge();
+      const plan = await ask(fallback, messages, schema, fallbackTimeoutMs);
+      if (!usablePlan(form, plan)) throw new JobError('model_unusable_plan');
+      return { plan, model: fallback, fallback_reason: why };
+    }
+  };
 }
 
 // "CV_First_Last.pdf" from the header's large name, else "CV.pdf".
@@ -99,11 +188,12 @@ export function pagesFrom({ pdfinfo = '', log = '', pdf = Buffer.alloc(0) }) {
   return c ? c.length : 0;
 }
 
-// One step of shortening a tailored CV that does not fit, least valuable
-// content first. Returns { form, step } or null when nothing is left to cut.
+// One step of shortening the layout of a tailored CV that does not fit:
+// skills and the sections kept as written. Entries and bullets are chosen by
+// the optimizer (cv.optimize). Returns { form, step } or null when nothing
+// is left to cut.
 export function shrinkStep(input) {
   const form = JSON.parse(JSON.stringify(input));
-  const selects = form.sections.filter((s) => s.kind === 'entries' && s.tailor === 'select' && !s.hidden);
   const skills = form.sections.filter((s) => s.kind === 'skills' && !s.hidden);
   const open = () => skills.flatMap((s) => s.groups.map((g, i) => ({ s, g, i }))).filter((x) => !x.g.keep);
   const cap = (n) => {
@@ -111,31 +201,50 @@ export function shrinkStep(input) {
     long.forEach((x) => { x.g.items = x.g.items.slice(0, n); });
     return long.length > 0;
   };
-  const entriesLastFirst = selects.slice().reverse().flatMap((s) => s.entries.slice().reverse());
-  // 1. Long entries lose their weakest bullet.
-  const long = entriesLastFirst.find((e) => e.bullets.length > 2);
-  if (long) { long.bullets.pop(); return { form, step: 'bullet' }; }
-  // 2. Skills groups the model did not pick for this job go, last first.
+  // 1. Skills groups the model did not pick for this job go, last first.
   if (open().some((x) => x.g.picked)) {
     const unpicked = open().filter((x) => !x.g.picked).reverse().find((x) => removeGroup(x.s, x.i));
     if (unpicked) return { form, step: 'skills_group' };
   }
-  // 3. Shorter skills lists.
+  // 2. Shorter skills lists.
   if (cap(6)) return { form, step: 'skills_6' };
-  // 4. Sections kept as written (interests, certifications) are hidden, last first.
+  // 3. Sections kept as written (interests, certifications) are hidden, last first.
   const extra = form.sections.slice().reverse().find((s) => s.kind === 'raw' && s.role === 'other' && !s.hidden);
   if (extra) { extra.hidden = true; return { form, step: 'hide_' + extra.id }; }
   if (cap(4)) return { form, step: 'skills_4' };
-  // 5. At most 4 skills groups.
+  // 4. At most 4 skills groups.
   if (open().length > 4 && open().reverse().find((x) => removeGroup(x.s, x.i))) return { form, step: 'skills_group' };
-  // 6. The least relevant entries keep one bullet.
-  const two = entriesLastFirst.find((e) => e.bullets.length > 1);
-  if (two) { two.bullets.pop(); return { form, step: 'bullet' }; }
-  // 7. Fewer entries (keep at least 2 projects in a projects-only CV).
-  const minimum = selects.length === 1 ? 2 : 1;
-  const big = selects.slice().sort((a, b) => b.entries.length - a.entries.length)[0];
-  if (big && big.entries.length > minimum) { big.entries.pop(); return { form, step: 'entry' }; }
   return null;
+}
+
+// Fits a tailored CV on the page limit. The plan's candidates (with
+// relevance scores) go to the optimizer, which keeps the highest-scoring
+// entries and bullets within a line budget. While the PDF is too long, the
+// layout is shortened first; then the budget is lowered so the optimizer
+// drops the least relevant bullet or entry, and the PDF is compiled again.
+export async function fitToPage(candidates, compile, { pageLimit = PAGE_LIMIT, maxCompiles = 30 } = {}) {
+  let base = candidates, budget = null;
+  let picked = cv.optimize(base, budget);
+  if (!picked) throw new JobError('cv_too_long');
+  let tex = cv.render(picked.form);
+  let { pdf, pages } = await compile(tex);
+  const shrunk = [];
+  for (let n = 1; pages > pageLimit && n < maxCompiles; n++) {
+    const next = shrinkStep(base);
+    if (next) {
+      base = next.form; shrunk.push(next.step);
+      picked = cv.optimize(base, budget) || picked;
+    } else {
+      budget = picked.cost - 1;
+      picked = cv.optimize(base, budget);
+      if (!picked) break;
+      shrunk.push('budget_' + budget);
+    }
+    tex = cv.render(picked.form);
+    ({ pdf, pages } = await compile(tex));
+  }
+  if (!picked || pages > pageLimit) throw new JobError('cv_too_long');
+  return { form: picked.form, tex, pdf, pages, shrunk, lines: picked.cost };
 }
 
 // Removes a skills group while keeping the list markup balanced. Each
@@ -189,40 +298,32 @@ async function uploadPdf(objectPath, pdf) {
 }
 
 export async function processJob(job, deps) {
-  const { reserve, ask, compile, upload } = deps;
-  let form, plan = null, report = null;
+  const { reserve, router, compile, upload } = deps;
+  let form, tex, pdf, plan = null, report = null, model = null;
   if (job.mode === 'render') {
     if (!cv.validForm(job.input_form)) throw new JobError('form_invalid');
     form = job.input_form;
+    tex = cv.render(form);
+    ({ pdf } = await compile(tex));
   } else {
     if (!cv.validForm(job.master_form)) throw new JobError('master_cv_invalid');
     if (!job.opportunity) throw new JobError('opportunity_missing');
     // Every model call goes through the member's credit budget first.
-    const credit = await reserve(job.user_id);
-    if (!credit?.allowed) throw new JobError(credit?.reason || 'model_credits_refused');
-    plan = await ask(cv.buildMessages(job.master_form, job.opportunity), cv.planSchema(job.master_form));
+    const charge = async () => {
+      const credit = await reserve(job.user_id);
+      if (!credit?.allowed) throw new JobError(credit?.reason || 'model_credits_refused');
+    };
+    const answer = await router.plan(job.master_form, cv.buildMessages(job.master_form, job.opportunity), cv.planSchema(job.master_form), charge);
+    plan = answer.plan; model = answer.model;
     const applied = cv.applyPlan(job.master_form, plan);
-    form = applied.form; report = applied.report;
-  }
-  let tex = cv.render(form);
-  let { pdf, pages } = await compile(tex);
-  // Tailored CVs must fit the page limit (one page by default): cut the
-  // least valuable content and compile again until they do.
-  if (job.mode === 'tailor') {
-    const shrunk = [];
-    while (pages > PAGE_LIMIT && shrunk.length < 25) {
-      const next = shrinkStep(form);
-      if (!next) break;
-      form = next.form; shrunk.push(next.step);
-      tex = cv.render(form);
-      ({ pdf, pages } = await compile(tex));
-    }
-    report = { ...report, pages, shrunk };
-    if (pages > PAGE_LIMIT) throw new JobError('cv_too_long');
+    // Tailored CVs must fit the page limit (one page by default).
+    const fit = await fitToPage(applied.form, compile);
+    form = fit.form; tex = fit.tex; pdf = fit.pdf;
+    report = { ...applied.report, pages: fit.pages, shrunk: fit.shrunk, lines: fit.lines, fallback_reason: answer.fallback_reason };
   }
   const pdfPath = `${job.user_id}/${randomUUID()}-tailored-cv.pdf`;
   await upload(pdfPath, pdf);
-  return { plan, report, tailored_form: form, tex, pdf_path: pdfPath, attachment_name: attachmentName(form), model: job.mode === 'render' ? null : MODEL };
+  return { plan, report, tailored_form: form, tex, pdf_path: pdfPath, attachment_name: attachmentName(form), model };
 }
 
 async function check() {
@@ -235,30 +336,42 @@ async function check() {
 
 async function main() {
   if (!SUPABASE_URL || !SERVICE_KEY) { console.log('CV tailor: Supabase secrets are not configured; nothing to do.'); return; }
+  const started = Date.now();
+  const deadline = started + RUN_BUDGET_MS;
+  const router = createRouter({
+    deadline,
+    ask: (model, messages, schema, timeoutMs) => askModel(messages, schema, { model, timeoutMs })
+  });
   const deps = {
     reserve: async (userId) => rpc('automation_reserve_model_credits', { p_user_id: userId, p_units: 1 }),
-    ask: (messages, schema) => askModel(messages, schema),
+    router,
     compile: (tex) => compilePdf(tex),
     upload: uploadPdf
   };
-  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0 };
-  const errors = new Set();
-  const jobs = await rpc('automation_claim_cv_jobs', { p_limit: LIMIT });
-  counts.claimed = jobs.length;
-  for (const job of jobs) {
+  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0, primary: 0, fallback: 0 };
+  const errors = new Set(), reasons = new Set();
+  // One job at a time, so jobs that do not fit in this run stay queued.
+  while (counts.claimed < LIMIT && deadline - Date.now() > FALLBACK_TIMEOUT_MS + FINISH_MS) {
+    const [job] = await rpc('automation_claim_cv_jobs', { p_limit: 1 });
+    if (!job) break;
+    counts.claimed++;
     try {
       const result = await processJob(job, deps);
       const finished = await rpc('automation_finish_cv_job', { p_id: job.id, p_ok: true, p_result: result });
       counts.done++;
       counts.attached += Number(finished?.attached_emails || 0);
       counts.reverted += result.report ? result.report.reverted.length : 0;
+      if (result.model === PRIMARY) counts.primary++;
+      else if (result.model) counts.fallback++;
+      if (result.report?.fallback_reason) reasons.add(result.report.fallback_reason);
     } catch (error) {
       const code = error instanceof JobError && /^[a-z][a-z0-9_]{0,79}$/.test(error.code) ? error.code : 'tailor_failed';
-      await rpc('automation_finish_cv_job', { p_id: job.id, p_ok: false, p_result: { error: code, model: MODEL } });
+      await rpc('automation_finish_cv_job', { p_id: job.id, p_ok: false, p_result: { error: code, model: router.state.off ? FALLBACK : PRIMARY } });
       counts.failed++; errors.add(code);
     }
   }
-  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} attached_emails=${counts.attached} reverted_rewrites=${counts.reverted}${errors.size ? ` errors=${[...errors].join(',')}` : ''}`);
+  const tail = [errors.size ? `errors=${[...errors].join(',')}` : '', reasons.size ? `fallback_reasons=${[...reasons].join(',')}` : ''].filter(Boolean).join(' ');
+  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} primary_model=${counts.primary} fallback_model=${counts.fallback} attached_emails=${counts.attached} reverted_rewrites=${counts.reverted} minutes=${Math.round((Date.now() - started) / 60000)}${tail ? ' ' + tail : ''}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -99,6 +99,7 @@ const plans = [
   },
   { summary: { 'summary-1': 'Student who led a team of 40 at Google.' }, entries: [], skills: [] },
   { entries: [{ id: 'experience-2', bullets: [{ n: 1, text: 'Set up CI pipelines with GitHub Actions' }] }, { id: 'experience-1', bullets: [{ n: 2, text: '' }] }] },
+  { entries: [{ id: 'projects-2', score: 9.5, bullets: [{ n: 0, score: 6.5, text: '' }] }, { id: 'projects-1', score: 'x', bullets: [{ n: 1, score: 12, text: '' }, { n: 0, score: -3, text: '' }] }, { id: 'experience-1', score: 3, bullets: [{ n: 2, score: 9, text: '' }, { n: 0, score: 4, text: '' }, { n: 1, score: 8, text: '' }] }] },
   'not an object'
 ];
 
@@ -185,6 +186,40 @@ test('same results as the Python module used for training', (t) => {
       const res = cv.applyPlan(form, plan);
       assert.equal(cv.render(res.form), expected[i].plans[j].tex);
       assert.deepEqual(res.report, expected[i].plans[j].report);
+      [null, 12, 8, 5].forEach((b, k) => {
+        const o = cv.optimize(res.form, b);
+        const e = expected[i].plans[j].opt[k];
+        if (e === null) assert.equal(o, null);
+        else { assert.equal(cv.render(o.form), e.tex); assert.equal(o.cost, e.cost); assert.equal(o.value, e.value); }
+      });
     });
   });
+});
+
+test('training job postings are normalised, varied and reproducible', (t) => {
+  const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/jobsources_check.py'), path.join(here, '../training')], { encoding: 'utf8' });
+  if (py.error) { t.skip('python3 not available'); return; }
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(py.stdout.trim(), 'ok');
+});
+
+test('the optimizer keeps the most relevant content that fits the line budget', () => {
+  const form = cv.parseMaster(sample);
+  const { form: cand } = cv.applyPlan(form, {
+    entries: [
+      { id: 'projects-1', score: 10, bullets: [{ n: 0, score: 9, text: '' }, { n: 1, score: 4, text: '' }] },
+      { id: 'projects-2', score: 2, bullets: [{ n: 0, score: 2, text: '' }] },
+      { id: 'experience-1', score: 8, bullets: [{ n: 1, score: 3, text: '' }, { n: 0, score: 9, text: '' }] },
+      { id: 'experience-2', score: 1, bullets: [{ n: 0, score: 1, text: '' }] }
+    ]
+  });
+  const all = cv.optimize(cand, null);
+  const ids = (o) => o.form.sections.filter((s) => s.tailor === 'select').map((s) => s.entries.map((e) => e.id + ':' + e.bullets.length));
+  assert.deepEqual(ids(all), [['experience-1:2', 'experience-2:1'], ['projects-1:2', 'projects-2:1']]);
+  const tight = cv.optimize(cand, 6);
+  assert.ok(tight.cost <= 6);
+  assert.deepEqual(ids(tight), [['experience-1:1'], ['projects-1:1']]);
+  // The best bullet (score 9) is the one kept for experience-1.
+  assert.match(cv.render(tight.form), /Trained a 3D CNN/);
+  assert.equal(cv.optimize(cand, 3), null, 'one entry per section does not fit 3 lines');
 });

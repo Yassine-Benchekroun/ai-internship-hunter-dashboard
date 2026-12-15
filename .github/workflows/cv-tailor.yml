@@ -6,12 +6,21 @@ name: CV tailor
 # to the matching scheduled email. When nothing is queued, the run stops
 # after one cheap database call.
 #
+# Models: Qwen3 14B answers first; Qwen3 4B takes over when the 14B gives no
+# answer within 8 minutes, fails to load, answers with broken JSON twice or
+# names no entry, or when the run is close to its time limit (see
+# scripts/tailor-cvs.mjs). CV Studio shows which model made each CV and why.
+#
 # Settings (repo → Settings → Secrets and variables → Actions):
 # - secrets SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (same as the email sender)
-# - variable CV_MODEL (optional): an Ollama tag. Default qwen3:4b-instruct-2507-q4_K_M
-# - variable CV_MODEL_GGUF_URL (optional): your fine-tuned GGUF from Colab, e.g.
-#   https://huggingface.co/<you>/cv-tailor-qwen3-4b/resolve/main/cv-tailor-q4_k_m.gguf
-#   (+ secret HF_TOKEN if the Hugging Face repo is private). It replaces CV_MODEL.
+# - variable CV_MODEL (optional): main Ollama tag. Default qwen3:14b
+# - variable CV_FALLBACK_MODEL (optional): fallback tag. Default
+#   qwen3:4b-instruct-2507-q4_K_M; "none" turns the fallback off
+# - variables CV_MODEL_GGUF_URL / CV_FALLBACK_GGUF_URL (optional): your
+#   fine-tuned GGUFs from Colab (14B and 4B), e.g.
+#   https://huggingface.co/<you>/cv-tailor/resolve/main/cv-tailor-14b-q4_k_m.gguf
+#   (+ secret HF_TOKEN if the Hugging Face repo is private). They replace the tags.
+# - variable CV_PRIMARY_TIMEOUT_MIN (optional): minutes the 14B gets per CV. Default 8
 # Logs are public: the script prints only counts and error codes.
 
 on:
@@ -33,9 +42,14 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      CV_MODEL: ${{ vars.CV_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
+      CV_MODEL: ${{ vars.CV_MODEL || 'qwen3:14b' }}
+      CV_FALLBACK_MODEL: ${{ vars.CV_FALLBACK_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
       CV_MODEL_GGUF_URL: ${{ vars.CV_MODEL_GGUF_URL }}
+      CV_FALLBACK_GGUF_URL: ${{ vars.CV_FALLBACK_GGUF_URL }}
+      CV_PRIMARY_TIMEOUT_MIN: ${{ vars.CV_PRIMARY_TIMEOUT_MIN || '8' }}
+      CV_RUN_BUDGET_MIN: '50'
       OLLAMA_MODELS: /home/runner/.ollama/models
+      OLLAMA_MAX_LOADED_MODELS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -47,15 +61,18 @@ jobs:
         id: check
         run: node scripts/tailor-cvs.mjs --check
 
-      - name: Cache model and LaTeX packages
+      # The 14B needs about 10 GB of disk: remove preinstalled SDKs this job never uses.
+      - name: Free disk space
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      # Models are not cached (they would fill the 10 GB cache); LaTeX packages are.
+      - name: Cache LaTeX packages
         if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         uses: actions/cache@v4
         with:
-          path: |
-            /home/runner/.ollama/models
-            /home/runner/.cache/Tectonic
-            /home/runner/.ollama/custom
-          key: cv-tailor-${{ env.CV_MODEL }}-${{ env.CV_MODEL_GGUF_URL }}-v1
+          path: /home/runner/.cache/Tectonic
+          key: cv-tailor-tectonic-v1
 
       - name: Install Ollama, Tectonic and fonts
         if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
@@ -68,28 +85,36 @@ jobs:
           sudo apt-get install -y -qq poppler-utils fonts-texgyre ttf-mscorefonts-installer > /dev/null 2>&1 || sudo apt-get install -y -qq poppler-utils fonts-texgyre > /dev/null
           fc-cache -f > /dev/null
 
-      - name: Start the model
+      # The main model is downloaded now; a registry fallback only when it is
+      # needed. If the main model cannot be downloaded the worker uses the fallback.
+      - name: Start the models
         if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          mkdir -p "$OLLAMA_MODELS" /home/runner/.ollama/custom
+          mkdir -p "$OLLAMA_MODELS" /tmp/custom
           nohup ollama serve > /tmp/ollama.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:11434/api/version > /dev/null && break; sleep 1; done
+          # custom <name> <url> <prefill>: an Ollama model from a fine-tuned GGUF.
+          # The 14B is a hybrid Qwen3 trained without thinking, so its prompt ends
+          # with an empty think block, as in training.
+          custom() {
+            if [ -n "$HF_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $HF_TOKEN"); else AUTH=(); fi
+            curl -fsSL "${AUTH[@]}" -o "/tmp/custom/$1.gguf" "$2" || return 1
+            printf '%s\n' "FROM /tmp/custom/$1.gguf" \
+              'TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}' '{{ .Content }}<|im_end|>' "{{ end }}<|im_start|>assistant$3" '"""' \
+              'PARAMETER stop "<|im_end|>"' 'PARAMETER temperature 0.2' 'PARAMETER num_ctx 8192' > "/tmp/custom/$1.Modelfile"
+            ollama create "$1" -f "/tmp/custom/$1.Modelfile" > /dev/null && rm -f "/tmp/custom/$1.gguf"
+          }
           if [ -n "$CV_MODEL_GGUF_URL" ]; then
-            cd /home/runner/.ollama/custom
-            if [ ! -s cv-tailor.gguf ]; then
-              if [ -n "$HF_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $HF_TOKEN"); else AUTH=(); fi
-              curl -fsSL "${AUTH[@]}" -o cv-tailor.gguf "$CV_MODEL_GGUF_URL"
-            fi
-            printf '%s\n' 'FROM ./cv-tailor.gguf' \
-              'TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}' '{{ .Content }}<|im_end|>' '{{ end }}<|im_start|>assistant' '"""' \
-              'PARAMETER stop "<|im_end|>"' 'PARAMETER temperature 0.2' 'PARAMETER num_ctx 8192' > Modelfile
-            ollama create cv-tailor -f Modelfile > /dev/null
-            echo "CV_MODEL=cv-tailor" >> "$GITHUB_ENV"
+            custom cv-tailor-14b "$CV_MODEL_GGUF_URL" $'\n<think>\n\n</think>\n' && echo "CV_MODEL=cv-tailor-14b" >> "$GITHUB_ENV" || echo "Main model: download failed"
           else
-            ollama pull "$CV_MODEL" > /dev/null
+            ollama pull "$CV_MODEL" > /dev/null 2>&1 || echo "Main model: download failed"
           fi
+          if [ -n "$CV_FALLBACK_GGUF_URL" ]; then
+            custom cv-tailor-4b "$CV_FALLBACK_GGUF_URL" '' && echo "CV_FALLBACK_MODEL=cv-tailor-4b" >> "$GITHUB_ENV" || echo "Fallback model: download failed"
+          fi
+          df -h / | tail -1 | awk '{print "Free disk: " $4}'
 
       - name: Tailor queued CVs
         if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''

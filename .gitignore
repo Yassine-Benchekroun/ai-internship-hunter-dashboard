@@ -6,3 +6,5 @@ node_modules/
 supabase/.temp/
 .local-validation/
 
+__pycache__/
+*.pyc

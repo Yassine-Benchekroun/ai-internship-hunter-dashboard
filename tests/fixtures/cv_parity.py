@@ -10,6 +10,8 @@ for c in cases:
            "messages": cv.build_messages(form, c["job"]), "plans": []}
     for p in c["plans"]:
         tailored, report = cv.apply_plan(form, p)
-        res["plans"].append({"tex": cv.render(tailored), "report": report})
+        opt = [cv.optimize(tailored, b) for b in (None, 12, 8, 5)]
+        res["plans"].append({"tex": cv.render(tailored), "report": report,
+                             "opt": [None if o is None else {"tex": cv.render(o["form"]), "cost": o["cost"], "value": o["value"]} for o in opt]})
     out.append(res)
 print(json.dumps(out, ensure_ascii=False))
