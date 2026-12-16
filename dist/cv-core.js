@@ -1,0 +1,789 @@
+// CV Studio core: the CV form, prompt, JSON schema and fact guard.
+// Line-by-line port of training/cvtailor.py (the Colab notebook uses that
+// file), so the model sees exactly the same prompt in training and in use.
+// Runs in the browser (window.AIH_cvCore) and in Node (globalThis.AIH_cvCore).
+(function (root) {
+  'use strict';
+
+  var FORM_VERSION = 1;
+  var ENTRY_MACROS = {
+    resumeSubheading: 4, resumeSubHeading: 4, resumeSubSubheading: 2,
+    resumeProjectHeading: 2, resumeEntry: 4, resumeTrioHeading: 3,
+    resumeQuadHeading: 4, cventry: 6, cvevent: 4, cvproject: 3,
+    projectheading: 2, experienceheading: 4, cvheading: 4
+  };
+  var ITEM_MACROS = { resumeItem: 1, resumeSubItem: 2, cvitem: 1 };
+  var LIST_END_SRC = '\\\\resumeItemListEnd|\\\\end\\{itemize\\}|\\\\end\\{enumerate\\}|\\\\resumeSubHeadingListEnd';
+  var SECTION_SRC = '\\\\(?:section|cvsection|sectionTitle)\\*?\\s*\\{';
+  var ROLE_PATTERNS = [
+    ['summary', /summary|profile|objective|^about|profil|r[ée]sum[ée]|^professional$/],
+    ['skills', /skill|technical|tools|competenc|comp[ée]tence|technolog|langages/],
+    ['projects', /project|projet/],
+    ['experience', /experience|exp[ée]rience|employment|work|internship|stage|research/],
+    ['education', /education|formation|[ée]tudes|academic/]
+  ];
+  var SELECT_ROLES = { experience: 2, projects: 2 };
+  var DEFAULT_MAX_BULLETS = 2;
+  var CANDIDATE_EXTRA = 2;
+  var CHARS_PER_LINE = 105;
+  var HEAD_LINES = 2;
+  var PROJECTS_ONLY_MAX = 3;
+  var KEEP_GROUP_RE = /soft skills|^interests?$|^centres d'int|^spoken languages?$/i;
+  var LANG_LABEL_RE = /^languages?$|^langues?$/i;
+  var SPOKEN_RE = /\b(english|french|arabic|spanish|german|italian|chinese|portuguese|dutch|anglais|fran[cç]ais|arabe|espagnol|allemand|native|fluent|natif|courant|bilingual)\b/i;
+
+  function keepGroup(label, items) {
+    return KEEP_GROUP_RE.test(label) || (LANG_LABEL_RE.test(label) && SPOKEN_RE.test(items.join(' ')));
+  }
+  var STYLE_LEAD_SRC = '\\s*(?:\\\\(?:small|footnotesize|scriptsize|normalsize|large|Large|itshape|bfseries|rmfamily|sffamily)(?![A-Za-z])\\s*)*';
+  var PAGE_BREAK_RE = /\\(?:newpage|clearpage|pagebreak)(?![A-Za-z])/g;
+
+  function matchAt(src, s, pos) {
+    var re = new RegExp(src, 'y');
+    re.lastIndex = pos;
+    return re.exec(s);
+  }
+
+  // ------------------------------------------------------------------
+  // Low-level LaTeX scanning
+  // ------------------------------------------------------------------
+
+  function commentMask(s) {
+    var mask = new Uint8Array(s.length);
+    var i = 0, n = s.length;
+    while (i < n) {
+      var c = s[i];
+      if (c === '\\') { i += 2; continue; }
+      if (c === '%') {
+        var j = s.indexOf('\n', i);
+        j = j < 0 ? n : j;
+        for (var k = i; k < j; k++) mask[k] = 1;
+        i = j; continue;
+      }
+      i++;
+    }
+    return mask;
+  }
+
+  function readGroup(s, i, openC, closeC) {
+    openC = openC || '{'; closeC = closeC || '}';
+    var depth = 0, n = s.length;
+    while (i < n) {
+      var c = s[i];
+      if (c === '\\') { i += 2; continue; }
+      if (c === '%') { var j = s.indexOf('\n', i); i = j < 0 ? n : j; continue; }
+      if (c === openC) depth++;
+      else if (c === closeC) { depth--; if (depth === 0) return i + 1; }
+      i++;
+    }
+    throw new Error('unbalanced braces near: ' + s.slice(Math.max(0, i - 60), i).slice(0, 60));
+  }
+
+  function skipWs(s, i) {
+    while (i < s.length && ' \t\r\n'.indexOf(s[i]) >= 0) i++;
+    return i;
+  }
+
+  function readArgs(s, i, count) {
+    var spans = [], end = i;
+    while (spans.length < count) {
+      var j = skipWs(s, end);
+      if (j < s.length && s[j] === '[' && !spans.length) { end = readGroup(s, j, '[', ']'); continue; }
+      if (j >= s.length || s[j] !== '{') break;
+      var k = readGroup(s, j);
+      spans.push([j + 1, k - 1]);
+      end = k;
+    }
+    return { spans: spans, end: end };
+  }
+
+  function escapeRe(x) { return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+  function findMacros(s, names, mask, start, end) {
+    end = end == null ? s.length : end;
+    var sorted = names.slice().sort(function (a, b) { return b.length - a.length; });
+    var re = new RegExp('\\\\(' + sorted.map(escapeRe).join('|') + ')(?![A-Za-z])', 'g');
+    re.lastIndex = start || 0;
+    var out = [], m;
+    while ((m = re.exec(s)) && m.index < end) {
+      if (m.index + m[0].length > end) break;
+      if (!mask[m.index]) out.push([m.index, m[1]]);
+    }
+    return out;
+  }
+
+  function lineStart(s, i) {
+    var j = s.lastIndexOf('\n', i - 1);
+    return j < 0 ? 0 : j + 1;
+  }
+
+  function firstUnmasked(re, s, mask, start, end) {
+    var g = new RegExp(re.source, 'g');
+    g.lastIndex = start;
+    var m;
+    while ((m = g.exec(s)) && m.index < end) {
+      if (m.index + m[0].length > end) return null;
+      if (!mask[m.index]) return m;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------
+  // LaTeX <-> plain text
+  // ------------------------------------------------------------------
+
+  var SIMPLE = [['\\&', '&'], ['\\%', '%'], ['\\$', '$'], ['\\#', '#'], ['\\_', '_'],
+    ['\\{', '{'], ['\\}', '}'], ['~', ' '], ['---', '—'], ['--', '–'],
+    ['\\textasciitilde{}', '~'], ['\\textasciicircum{}', '^'], ['\\textbackslash{}', '\\']];
+
+  function latexToText(s) {
+    s = String(s);
+    s = s.replace(/(?<!\\)%[^\n]*/g, '');
+    s = s.replace(/\\href\s*\{[^{}]*\}\s*\{/g, '{');
+    s = s.replace(/\\\\(\[[^\]]*\])?/g, ' ');
+    SIMPLE.forEach(function (p) { s = s.split(p[0]).join(p[1]); });
+    s = s.replace(/\\(?:begin|end)\s*\{[^{}]*\}(\[[^\]]*\])?/g, ' ');
+    s = s.replace(/\\(?:vspace|hspace)\*?\s*\{[^{}]*\}/g, ' ');
+    s = s.replace(/\\[A-Za-z]+\*?(\[[^\]]*\])?/g, ' ');
+    s = s.replace(/[{}$]/g, '');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function textToLatex(s) {
+    s = String(s).replace(/\s+/g, ' ').trim();
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var c = s[i];
+      if (c === '\\') out += '\\textbackslash{}';
+      else if ('&%$#_{}'.indexOf(c) >= 0) out += '\\' + c;
+      else if (c === '~') out += '\\textasciitilde{}';
+      else if (c === '^') out += '\\textasciicircum{}';
+      else out += c;
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------
+  // Parse the master CV into a form
+  // ------------------------------------------------------------------
+
+  function detectRole(title) {
+    var t = latexToText(title).toLowerCase();
+    for (var i = 0; i < ROLE_PATTERNS.length; i++) if (ROLE_PATTERNS[i][1].test(t)) return ROLE_PATTERNS[i][0];
+    return 'other';
+  }
+
+  function parseBullets(raw, mask, start, end) {
+    var found = [];
+    findMacros(raw, Object.keys(ITEM_MACROS).concat(['item']), mask, start, end).forEach(function (hit) {
+      var pos = hit[0], name = hit[1];
+      if (name === 'item') {
+        var j = pos + 5;
+        if (j < raw.length && raw[j] === '[') j = readGroup(raw, j, '[', ']');
+        var k = skipWs(raw, j);
+        if (k < raw.length && raw[k] === '{') {
+          var close = readGroup(raw, k);
+          found.push([pos, k + 1, close - 1, close]);
+        } else {
+          found.push([pos, j, null, null]);
+        }
+      } else {
+        var r = readArgs(raw, pos + name.length + 1, ITEM_MACROS[name]);
+        if (r.spans.length !== ITEM_MACROS[name]) return;
+        var last = r.spans[r.spans.length - 1];
+        found.push([pos, last[0], last[1], r.end]);
+      }
+    });
+    var flat = [];
+    found.forEach(function (f) {
+      var prev = flat[flat.length - 1];
+      if (prev && prev[3] !== null && f[0] < prev[3]) return;
+      flat.push(f);
+    });
+    return flat.map(function (f, idx) {
+      var pos = f[0], a = f[1], b = f[2], after = f[3];
+      if (b === null) {
+        var limit = idx + 1 < flat.length ? flat[idx + 1][0] : end;
+        var m = firstUnmasked(new RegExp(LIST_END_SRC), raw, mask, a, limit);
+        var stop = m ? m.index : limit;
+        b = a + raw.slice(a, stop).replace(/\s+$/, '').length;
+        while (a < b && ' \t\r\n'.indexOf(raw[a]) >= 0) a++;
+        after = b;
+      }
+      return { pos: pos, a: a, b: b, after: after };
+    });
+  }
+
+  function splitEntry(raw, mask, start, end, isLast) {
+    var bullets = parseBullets(raw, mask, start, end);
+    if (!bullets.length) return { head: raw.slice(start, end), bullets: [], post: '', tail: '' };
+    var first = Math.max(lineStart(raw, bullets[0].pos), start);
+    var out = [], prev = first;
+    bullets.forEach(function (b) {
+      var stop = b.after;
+      var nl = raw.indexOf('\n', stop);
+      if (nl >= 0 && nl < end && raw.slice(stop, nl).trim() === '') stop = nl + 1;
+      out.push({ prefix: raw.slice(prev, b.a), text: raw.slice(b.a, b.b), suffix: raw.slice(b.b, stop) });
+      prev = stop;
+    });
+    var postEnd = end;
+    if (isLast) {
+      var m = firstUnmasked(new RegExp(LIST_END_SRC), raw, mask, prev, end);
+      if (m) {
+        var nl2 = raw.indexOf('\n', m.index + m[0].length);
+        postEnd = nl2 < 0 || nl2 >= end ? end : nl2 + 1;
+      }
+    }
+    return { head: raw.slice(start, first), bullets: out, post: raw.slice(prev, postEnd), tail: raw.slice(postEnd, end) };
+  }
+
+  function splitItems(s) {
+    var items = [], depth = 0, cur = '', i = 0;
+    while (i < s.length) {
+      var c = s[i];
+      if (c === '\\' && i + 1 < s.length) { cur += s.slice(i, i + 2); i += 2; continue; }
+      if ('({['.indexOf(c) >= 0) depth++;
+      else if (')}]'.indexOf(c) >= 0) depth = Math.max(0, depth - 1);
+      if (c === ',' && depth === 0) { items.push(cur.trim()); cur = ''; }
+      else cur += c;
+      i++;
+    }
+    items.push(cur.trim());
+    return items.filter(Boolean);
+  }
+
+  function parseSkills(body) {
+    var groups = [];
+    var mask = commentMask(body);
+    var re = /\\textbf\s*\{/g, m;
+    while ((m = re.exec(body))) {
+      if (mask[m.index]) continue;
+      var labEnd = readGroup(body, m.index + m[0].length - 1);
+      var label = latexToText(body.slice(m.index + m[0].length, labEnd - 1)).replace(/:+$/, '').trim();
+      var j = labEnd, k = skipWs(body, j), a, b;
+      if (k < body.length && body[k] === '{') {
+        var close = readGroup(body, k);
+        var lead = /^\s*:?\s*/.exec(body.slice(k + 1, close - 1));
+        a = k + 1 + lead[0].length; b = close - 1;
+      } else {
+        var lead2 = /^\s*:?\s*/.exec(body.slice(j));
+        a = j + lead2[0].length;
+        var stop = body.length;
+        [/\\\\/, /\n/, /\}/, /\\item/, /\\textbf/].forEach(function (p) {
+          var hit = p.exec(body.slice(a));
+          if (hit) stop = Math.min(stop, a + hit.index);
+        });
+        b = a + body.slice(a, stop).replace(/\s+$/, '').length;
+      }
+      if (body.slice(a, b).endsWith('.')) b -= 1;
+      var items = splitItems(body.slice(a, b));
+      if (label && items.length) groups.push({ label: label, a: a, b: b, items: items });
+    }
+    return groups;
+  }
+
+  function parseTextFields(tex, mask, start, end, secId) {
+    var fields = [], prev = start;
+    parseBullets(tex, mask, start, end).forEach(function (b) {
+      var a = matchAt(STYLE_LEAD_SRC, tex, b.a);
+      a = b.a + (a ? a[0].length : 0);
+      var label = '';
+      var m = matchAt('\\\\textbf\\s*\\{', tex, a);
+      if (m) {
+        var close = readGroup(tex, a + m[0].length - 1);
+        label = latexToText(tex.slice(a + m[0].length, close - 1)).replace(/:+$/, '').trim();
+        a = skipWs(tex, close);
+      }
+      fields.push({ id: secId + '-' + (fields.length + 1), label: label, before: tex.slice(prev, a), text: tex.slice(a, b.b) });
+      prev = b.b;
+    });
+    if (!fields.length) {
+      var body = tex.slice(start, end);
+      var a2 = start + (body.length - body.replace(/^\s+/, '').length);
+      var b2 = start + body.replace(/\s+$/, '').length;
+      fields.push({ id: secId + '-1', label: '', before: tex.slice(start, a2), text: tex.slice(a2, b2) });
+      prev = b2;
+    }
+    return { fields: fields, tail: tex.slice(prev, end) };
+  }
+
+  function absorbWrappers(section) {
+    var ents = section.entries;
+    var m = /\\begin\{([A-Za-z*]+)\}[^\n]*\n?[ \t]*$/.exec(section.head);
+    if (!m) return;
+    var env = escapeRe(m[1]);
+    var beginRe = new RegExp('\\\\begin\\{' + env + '\\}', 'g');
+    var endRe = new RegExp('^\\s*\\\\end\\{' + env + '\\}[^\\n]*\\n?');
+    var moves = [];
+    for (var i = 0; i < ents.length - 1; i++) {
+      var hits = ents[i].post.match(beginRe);
+      if (!hits) return;
+      moves.push(lineStart(ents[i].post, ents[i].post.lastIndexOf(hits[hits.length - 1])));
+    }
+    var lastEnd = endRe.exec(section.tail);
+    if (!lastEnd) return;
+    var cut = lineStart(section.head, m.index);
+    ents[0].head = section.head.slice(cut) + ents[0].head;
+    section.head = section.head.slice(0, cut);
+    moves.forEach(function (at, k) {
+      ents[k + 1].head = ents[k].post.slice(at) + ents[k + 1].head;
+      ents[k].post = ents[k].post.slice(0, at);
+    });
+    ents[ents.length - 1].post += section.tail.slice(0, lastEnd[0].length);
+    section.tail = section.tail.slice(lastEnd[0].length);
+  }
+
+  function parseMaster(tex) {
+    tex = String(tex).replace(/\r\n/g, '\n');
+    var mask = commentMask(tex);
+    var beginDoc = 0, bd = /\\begin\{document\}/g;
+    while ((m = bd.exec(tex))) if (!mask[m.index]) { beginDoc = m.index + m[0].length; break; }
+    var starts = [], m, re = new RegExp(SECTION_SRC, 'g');
+    re.lastIndex = beginDoc;
+    while ((m = re.exec(tex))) if (!mask[m.index]) starts.push(m.index);
+    var endDoc = tex.length, re2 = /\\end\{document\}/g;
+    while ((m = re2.exec(tex))) if (!mask[m.index]) { endDoc = m.index; break; }
+    if (!starts.length) throw new Error('No \\section{...} found. Is this the full CV file?');
+    var form = { version: FORM_VERSION, preamble: tex.slice(0, starts[0]), postamble: tex.slice(endDoc), sections: [] };
+    var counters = {};
+    starts.forEach(function (s0, si) {
+      var s1 = si + 1 < starts.length ? starts[si + 1] : endDoc;
+      var brace = tex.indexOf('{', s0);
+      var titleEnd = readGroup(tex, brace);
+      var title = latexToText(tex.slice(brace + 1, titleEnd - 1));
+      var role = detectRole(title);
+      counters[role] = (counters[role] || 0) + 1;
+      var secId = counters[role] === 1 ? role : role + counters[role];
+      var section = { id: secId, title: title, role: role };
+      var entries = findMacros(tex, Object.keys(ENTRY_MACROS), mask, titleEnd, s1).map(function (hit) {
+        var ls = lineStart(tex, hit[0]);
+        return [ls >= titleEnd && tex.slice(ls, hit[0]).trim() === '' ? ls : hit[0], hit[1], hit[0]];
+      });
+      var body = tex.slice(titleEnd, s1);
+      if (role === 'summary') {
+        var tf = parseTextFields(tex, mask, titleEnd, s1, secId);
+        Object.assign(section, { kind: 'text', tailor: 'rewrite', head: tex.slice(s0, titleEnd), fields: tf.fields, tail: tf.tail });
+      } else if (role === 'skills' && parseSkills(body).length) {
+        var groups = parseSkills(body), prev = 0, outGroups = [];
+        groups.forEach(function (g, gi) {
+          outGroups.push({ id: secId + '-' + (gi + 1), label: g.label, items: g.items, keep: keepGroup(g.label, g.items), before: body.slice(prev, g.a) });
+          prev = g.b;
+        });
+        Object.assign(section, { kind: 'skills', tailor: 'reorder', head: tex.slice(s0, titleEnd), groups: outGroups, tail: body.slice(prev) });
+      } else if (entries.length) {
+        var head = tex.slice(s0, entries[0][0]), outEntries = [], tail = '';
+        entries.forEach(function (en, ei) {
+          var pos = en[0], name = en[1], mpos = en[2];
+          var nxt = ei + 1 < entries.length ? entries[ei + 1][0] : s1;
+          var ra = readArgs(tex, mpos + name.length + 1, ENTRY_MACROS[name]);
+          var args = ra.spans.map(function (sp) { return latexToText(tex.slice(sp[0], sp[1])); });
+          var isLast = ei + 1 === entries.length;
+          var sp = splitEntry(tex, mask, pos, nxt, isLast);
+          var extra = sp.tail;
+          if (isLast && !sp.bullets.length) {
+            var nl = tex.indexOf('\n', ra.end);
+            var cut = nl < 0 || nl >= nxt ? nxt : nl + 1;
+            sp.head = tex.slice(pos, cut); extra = tex.slice(cut, nxt);
+          }
+          if (isLast) tail = extra;
+          outEntries.push({ id: secId + '-' + (ei + 1), macro: name, fields: args, head: sp.head, bullets: sp.bullets, post: sp.post });
+        });
+        Object.assign(section, {
+          kind: 'entries', tailor: SELECT_ROLES[role] ? 'select' : 'keep',
+          max_entries: SELECT_ROLES[role] || outEntries.length, max_bullets: DEFAULT_MAX_BULLETS,
+          head: head, entries: outEntries, tail: tail
+        });
+        absorbWrappers(section);
+      } else {
+        Object.assign(section, { kind: 'raw', tailor: 'keep', raw: tex.slice(s0, s1) });
+      }
+      form.sections.push(section);
+    });
+    if (!form.sections.some(function (x) { return x.kind === 'entries' && x.role === 'experience'; })) {
+      form.sections.forEach(function (x) { if (x.kind === 'entries' && x.role === 'projects') x.max_entries = PROJECTS_ONLY_MAX; });
+    }
+    return form;
+  }
+
+  function render(form) {
+    var out = [form.preamble];
+    form.sections.forEach(function (s) {
+      if (s.hidden) return;
+      if (s.kind === 'raw') out.push(s.raw);
+      else if (s.kind === 'text') out.push(s.head + s.fields.map(function (f) { return f.before + f.text; }).join('') + s.tail);
+      else if (s.kind === 'skills') {
+        out.push(s.head);
+        s.groups.forEach(function (g) { out.push(g.before + g.items.join(', ')); });
+        out.push(s.tail);
+      } else if (s.kind === 'entries') {
+        if (!s.entries.length) return;
+        out.push(s.head);
+        s.entries.forEach(function (e) {
+          out.push(e.head);
+          e.bullets.forEach(function (b) { out.push(b.prefix + b.text + b.suffix); });
+          out.push(e.post);
+        });
+        out.push(s.tail);
+      }
+    });
+    out.push(form.postamble);
+    return out.join('');
+  }
+
+  // ------------------------------------------------------------------
+  // What the model sees and must answer
+  // ------------------------------------------------------------------
+
+  var SYSTEM_PROMPT = [
+    "You tailor a student's CV to one job or research opportunity.",
+    'Rules:',
+    '1. Use only facts written in the MASTER CV. Never add a tool, skill, number, employer, title, date or result that the CV does not state for that entry.',
+    '2. For each section marked SELECT, list the entries relevant to the job (at most the candidate limit shown), most relevant first, each with a relevance score from 0 to 10.',
+    '3. For each listed entry, list its relevant bullets by number, most relevant first, each with a score from 0 to 10. You may reword a bullet so it uses the job\'s vocabulary, but it must say the same thing. Keep it short.',
+    '4. Rewrite each summary field in at most 2 sentences, using only facts from the CV, aimed at this job.',
+    '5. List only the skills groups that matter for this job (groups you leave out may be removed to fit the page). For each, list the group\'s items that matter most, most relevant first. Only use items already in that group.',
+    '6. The tailored CV must fit on ONE page. An optimizer keeps the highest-scoring entries and bullets that fit, so score honestly and keep skills lists short.',
+    '7. Write in the language of the MASTER CV. Answer with JSON only.'
+  ].join('\n');
+
+  function masterView(form) {
+    var lines = [];
+    form.sections.forEach(function (s) {
+      if (s.hidden) return;
+      if (s.kind === 'text') {
+        lines.push('## SUMMARY (rewrite each field)');
+        s.fields.forEach(function (f) { lines.push('[' + f.id + '] ' + (f.label ? f.label + ': ' : '') + latexToText(f.text)); });
+      }
+      else if (s.kind === 'skills') {
+        lines.push('## SKILLS: ' + s.title + ' (reorder and pick)');
+        s.groups.forEach(function (g) { if (!g.keep) lines.push('[' + g.id + '] ' + g.label + ': ' + g.items.map(latexToText).join(', ')); });
+      } else if (s.kind === 'entries' && s.tailor === 'select') {
+        lines.push('## SELECT ' + s.title + ' (list at most ' + (s.max_entries + CANDIDATE_EXTRA) + ' candidates; the CV keeps at most ' + s.max_entries + ' entries, ' + s.max_bullets + ' bullets each)');
+        s.entries.forEach(function (e) {
+          lines.push('[' + e.id + '] ' + e.fields.filter(Boolean).join(' | '));
+          e.bullets.forEach(function (b, i) { lines.push('  ' + i + '. ' + latexToText(b.text)); });
+        });
+      } else if (s.kind === 'entries') {
+        lines.push('## ' + s.title + ' (kept as is, context only)');
+        s.entries.forEach(function (e) { lines.push('- ' + e.fields.filter(Boolean).join(' | ')); });
+      } else {
+        var body = s.raw, brace = body.indexOf('{');
+        var txt = brace >= 0 ? latexToText(body.slice(readGroup(body, brace))) : latexToText(body);
+        lines.push('## ' + s.title + ' (kept as is, context only)\n' + txt.slice(0, 600));
+      }
+    });
+    return lines.join('\n');
+  }
+
+  function jobText(opp, limit) {
+    limit = limit || 3000;
+    var parts = [];
+    [['position', 'Position'], ['organization', 'Organization'], ['research_area', 'Research area'], ['opportunity_type', 'Type']].forEach(function (p) {
+      if (opp[p[0]]) parts.push(p[1] + ': ' + opp[p[0]]);
+    });
+    var place = [opp.city, opp.country].filter(Boolean).join(', ');
+    if (place) parts.push('Location: ' + place);
+    var req = opp.requirements;
+    if (Array.isArray(req) && req.length) parts.push('Requirements: ' + req.map(String).join(' | ').slice(0, 1500));
+    else if (req && typeof req === 'object' && !Array.isArray(req) && Object.keys(req).length) parts.push('Requirements: ' + pyJson(req).slice(0, 1500));
+    if (opp.description) parts.push('Description: ' + String(opp.description).replace(/\s+/g, ' ').slice(0, limit));
+    return parts.join('\n');
+  }
+
+  // json.dumps(ensure_ascii=False) spacing, for parity with the notebook.
+  function pyJson(v) {
+    if (Array.isArray(v)) return '[' + v.map(pyJson).join(', ') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).map(function (k) { return JSON.stringify(k) + ': ' + pyJson(v[k]); }).join(', ') + '}';
+    return JSON.stringify(v);
+  }
+
+  function buildMessages(form, opp) {
+    var user = 'MASTER CV\n' + masterView(form) + '\n\nJOB\n' + jobText(opp) + '\n\nReturn the JSON plan.';
+    return [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: user }];
+  }
+
+  // Caps keep a looping model from writing forever: the JSON grammar must
+  // close each string and list in time. Texts one character over the fact
+  // guard's limits are reverted to the original.
+  var SUMMARY_MAX = 600, BULLET_MAX = 400, SKILL_MAX = 120;
+
+  function planSchema(form) {
+    var entryIds = [], groupIds = [], summaryIds = [], entryCap = 0, bulletCap = 1, itemCap = 1;
+    form.sections.forEach(function (s) {
+      if (s.kind === 'entries' && s.tailor === 'select') {
+        entryCap += s.max_entries + CANDIDATE_EXTRA;
+        s.entries.forEach(function (e) { entryIds.push(e.id); bulletCap = Math.max(bulletCap, e.bullets.length); });
+      }
+      if (s.kind === 'skills') s.groups.forEach(function (g) { if (!g.keep) { groupIds.push(g.id); itemCap = Math.max(itemCap, g.items.length); } });
+      if (s.kind === 'text' && !s.hidden) s.fields.forEach(function (f) { summaryIds.push(f.id); });
+    });
+    var props = {};
+    if (summaryIds.length) {
+      var sp = {};
+      summaryIds.forEach(function (id) { sp[id] = { type: 'string', maxLength: SUMMARY_MAX + 1 }; });
+      props.summary = { type: 'object', additionalProperties: false, required: summaryIds, properties: sp };
+    }
+    props.entries = { type: 'array', maxItems: Math.max(1, entryCap), items: {
+      type: 'object', additionalProperties: false, required: ['id', 'score', 'bullets'],
+      properties: {
+        id: { type: 'string', enum: entryIds.length ? entryIds : ['none'] },
+        score: { type: 'integer', minimum: 0, maximum: 10 },
+        bullets: { type: 'array', maxItems: bulletCap, items: {
+          type: 'object', additionalProperties: false, required: ['n', 'score', 'text'],
+          properties: { n: { type: 'integer', minimum: 0, maximum: bulletCap - 1 }, score: { type: 'integer', minimum: 0, maximum: 10 },
+            text: { type: 'string', maxLength: BULLET_MAX + 1 } } } } } } };
+    var required = (summaryIds.length ? ['summary'] : []).concat(['entries']);
+    if (groupIds.length) {
+      props.skills = { type: 'array', maxItems: groupIds.length, items: {
+        type: 'object', additionalProperties: false, required: ['group', 'items'],
+        properties: { group: { type: 'string', enum: groupIds }, items: { type: 'array', maxItems: itemCap, items: { type: 'string', maxLength: SKILL_MAX } } } } };
+      required.push('skills');
+    }
+    return { type: 'object', additionalProperties: false, required: required, properties: props };
+  }
+
+  // ------------------------------------------------------------------
+  // Fact guard and plan application
+  // ------------------------------------------------------------------
+
+  var NUM_SRC = '\\d+(?:[.,]\\d+)*';
+  var TOKEN_RE = /[A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9+#./-]*[A-Za-zÀ-ÿ0-9+#]|[A-Za-zÀ-ÿ]/g;
+
+  function normNum(x) { return x.replace(/[.,]/g, ''); }
+  function nums(text) { return (String(text).match(new RegExp(NUM_SRC, 'g')) || []).map(normNum); }
+  function isUpper(ch) { return ch !== ch.toLowerCase() && ch === ch.toUpperCase(); }
+
+  function riskyTerms(text) {
+    var terms = new Set(nums(text));
+    var m, re = new RegExp(TOKEN_RE.source, 'g');
+    while ((m = re.exec(text))) {
+      var tok = m[0].replace(/\.+$/, '');
+      if (new RegExp('^' + NUM_SRC + '$').test(tok)) continue;
+      var before = text.slice(0, m.index).replace(/\s+$/, '');
+      var sentenceStart = !before || '.!?:;(•-–—'.indexOf(before[before.length - 1]) >= 0;
+      var rest = tok.slice(1);
+      if (/\d/.test(tok) || /[+#/]/.test(tok) || rest.split('').some(isUpper) || (isUpper(tok[0]) && !sentenceStart)) terms.add(tok);
+    }
+    return Array.from(terms).sort();
+  }
+
+  function unsupported(text, allowedText) {
+    var allowed = allowedText.toLowerCase();
+    var allowedNums = new Set(nums(allowedText));
+    return riskyTerms(text).filter(function (t) {
+      if (/^\d+$/.test(t)) return !allowedNums.has(t);
+      return !new RegExp('(?<![A-Za-z0-9])' + escapeRe(t.toLowerCase()) + '(?![A-Za-z0-9])').test(allowed);
+    });
+  }
+
+  function formText(form) {
+    return latexToText(render(form).slice(form.preamble.length)) + ' ' + latexToText(form.preamble);
+  }
+
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function squash(s) { return String(s).replace(/\s+/g, ' '); }
+
+  // Python's round(): halves go to the even neighbour.
+  function roundEven(x) {
+    var r = Math.round(x);
+    return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r;
+  }
+
+  function score(value, rank) {
+    if (typeof value !== 'number' || !isFinite(value)) return Math.max(0, 10 - rank);
+    return Math.min(10, Math.max(0, roundEven(value)));
+  }
+
+  function lineCount(text) { return Math.max(1, Math.ceil(latexToText(text).length / CHARS_PER_LINE)); }
+
+  // Operations-research step: a multiple-choice knapsack. For each candidate
+  // entry, leave it out or keep its k best bullets; maximise the relevance
+  // scores within the per-section limits and a line budget (null = none).
+  // Exact search, so the same input always gives the same CV.
+  function optimize(form, budget) {
+    var out = clone(form);
+    var sections = out.sections.filter(function (s) { return s.kind === 'entries' && s.tailor === 'select' && !s.hidden; });
+    var minimum = sections.length === 1 ? 2 : 1;
+    var items = [];
+    sections.forEach(function (s, si) {
+      s.entries.forEach(function (e) {
+        var order = e.bullets.map(function (_, i) { return i; }).sort(function (a, b) {
+          return ((e.bullets[b].score || 0) - (e.bullets[a].score || 0)) || a - b;
+        });
+        var opts = [];
+        var ks = [];
+        if (order.length) for (var k = 1; k <= Math.min(s.max_bullets, order.length); k++) ks.push(k); else ks.push(0);
+        ks.forEach(function (k) {
+          var picks = order.slice(0, k);
+          var value = 3 * (e.score || 0) + picks.reduce(function (t, i) { return t + (e.bullets[i].score || 0); }, 0) + 1;
+          var cost = HEAD_LINES + picks.reduce(function (t, i) { return t + lineCount(e.bullets[i].text); }, 0);
+          opts.push([value, cost, picks]);
+        });
+        items.push([si, e, opts]);
+      });
+    });
+    var limit = budget == null ? Infinity : budget;
+    var best = { value: -1, cost: 0, choice: null };
+    var counts = sections.map(function () { return 0; });
+    var need = sections.map(function (s) { return Math.min(minimum, s.entries.length); });
+    var remaining = sections.map(function (_, si) { return items.filter(function (it) { return it[0] === si; }).length; });
+    var choice = [];
+    function dfs(i, value, cost) {
+      if (i === items.length) {
+        if (counts.every(function (c, k) { return c >= need[k]; }) &&
+            (value > best.value || (value === best.value && cost < best.cost))) best = { value: value, cost: cost, choice: choice.slice() };
+        return;
+      }
+      var si = items[i][0], opts = items[i][2];
+      remaining[si]--;
+      opts.forEach(function (opt) {
+        if (counts[si] < sections[si].max_entries && cost + opt[1] <= limit) {
+          counts[si]++; choice.push(opt[2]);
+          dfs(i + 1, value + opt[0], cost + opt[1]);
+          choice.pop(); counts[si]--;
+        }
+      });
+      if (counts[si] + remaining[si] >= need[si]) { choice.push(null); dfs(i + 1, value, cost); choice.pop(); }
+      remaining[si]++;
+    }
+    dfs(0, 0, 0);
+    if (!best.choice) return null;
+    sections.forEach(function (s, si) {
+      var kept = [];
+      items.forEach(function (it, idx) {
+        var picks = best.choice[idx];
+        if (it[0] === si && picks !== null) {
+          var ne = Object.assign({}, it[1]);
+          ne.bullets = picks.map(function (i) { return it[1].bullets[i]; });
+          kept.push(ne);
+        }
+      });
+      kept.sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
+      s.entries = kept;
+    });
+    return { form: out, cost: best.cost, value: best.value };
+  }
+
+  function applyPlan(form, plan) {
+    var out = clone(form);
+    var report = { dropped: [], reverted: [], fallbacks: [] };
+    plan = plan && typeof plan === 'object' && !Array.isArray(plan) ? plan : {};
+    var allText = formText(form);
+
+    var summary = plan.summary && typeof plan.summary === 'object' && !Array.isArray(plan.summary) ? plan.summary : {};
+    out.sections.forEach(function (s) {
+      if (s.kind !== 'text') return;
+      s.fields.forEach(function (f) {
+        var nw = Object.prototype.hasOwnProperty.call(summary, f.id) ? summary[f.id] : null;
+        if (typeof nw !== 'string' || !nw.trim()) return;
+        nw = nw.trim();
+        var bad = unsupported(nw, allText);
+        if (bad.length || nw.length > SUMMARY_MAX) report.reverted.push({ field: f.id, unsupported: bad.length ? bad : ['too_long'] });
+        else if (squash(nw) !== latexToText(f.text)) f.text = restyle(f.text, nw);
+      });
+    });
+
+    var byId = {};
+    out.sections.forEach(function (s) {
+      if (s.kind === 'entries' && s.tailor === 'select') s.entries.forEach(function (e) { byId[e.id] = [s, e]; });
+    });
+    var picked = {};
+    (Array.isArray(plan.entries) ? plan.entries : []).forEach(function (item) {
+      if (!item || typeof item !== 'object' || !byId[item.id]) {
+        report.dropped.push({ entry: item && typeof item === 'object' ? (item.id === undefined ? null : item.id) : null, why: 'unknown_id' });
+        return;
+      }
+      var s = byId[item.id][0], e = byId[item.id][1];
+      var lst = picked[s.id] = picked[s.id] || [];
+      if (lst.some(function (x) { return x[0].id === e.id; })) return;
+      if (lst.length >= s.max_entries + CANDIDATE_EXTRA) { report.dropped.push({ entry: e.id, why: 'over_limit' }); return; }
+      lst.push([e, Array.isArray(item.bullets) ? item.bullets : [], score(item.score, lst.length)]);
+    });
+    out.sections.forEach(function (s) {
+      if (!(s.kind === 'entries' && s.tailor === 'select')) return;
+      var chosen = picked[s.id];
+      if (!chosen || !chosen.length) {
+        report.fallbacks.push({ section: s.id, why: 'no_entries_picked' });
+        chosen = s.entries.slice(0, s.max_entries).map(function (e, i) { return [e, null, score(null, i)]; });
+      }
+      s.entries = chosen.map(function (pair) {
+        var e = pair[0], bullets = pair[1];
+        var ne = Object.assign({}, e);
+        ne.score = pair[2];
+        var allowed = latexToText(e.head + e.bullets.map(function (b) { return b.text; }).join(' ')) + ' ' + e.fields.join(' ');
+        var seen = new Set(), kept = [];
+        for (var i = 0; bullets && i < bullets.length; i++) {
+          var b = bullets[i];
+          var n = b && typeof b === 'object' ? b.n : null;
+          if (!Number.isInteger(n) || n < 0 || n >= e.bullets.length || seen.has(n)) {
+            report.dropped.push({ entry: e.id, bullet: n === undefined ? null : n, why: 'unknown_bullet' });
+            continue;
+          }
+          seen.add(n);
+          var orig = e.bullets[n], nb = Object.assign({}, orig);
+          nb.score = score(b.score, kept.length);
+          var nw = String(b.text || '').trim();
+          if (nw && squash(nw) !== latexToText(orig.text)) {
+            var bad = unsupported(nw, allowed);
+            if (bad.length || nw.length > BULLET_MAX) report.reverted.push({ entry: e.id, bullet: n, unsupported: bad.length ? bad : ['too_long'] });
+            else nb.text = restyle(orig.text, nw);
+          }
+          kept.push(nb);
+        }
+        if (!kept.length && e.bullets.length) {
+          if (bullets) report.fallbacks.push({ entry: e.id, why: 'no_bullets_picked' });
+          kept = e.bullets.slice(0, s.max_bullets).map(function (x, i) { return Object.assign({}, x, { score: score(null, i) }); });
+        }
+        ne.bullets = kept;
+        return ne;
+      });
+    });
+
+    var groups = {};
+    out.sections.forEach(function (s) { if (s.kind === 'skills') s.groups.forEach(function (g) { groups[g.id] = g; }); });
+    (Array.isArray(plan.skills) ? plan.skills : []).forEach(function (item) {
+      if (!item || typeof item !== 'object' || !groups[item.group] || groups[item.group].keep) return;
+      var g = groups[item.group], lookup = {};
+      g.items.forEach(function (x) { lookup[latexToText(x).toLowerCase()] = x; });
+      var chosen = [];
+      (Array.isArray(item.items) ? item.items : []).forEach(function (name) {
+        var raw = typeof name === 'string' ? lookup[latexToText(name).toLowerCase()] : undefined;
+        if (raw === undefined) report.dropped.push({ skill: name, group: g.id, why: 'not_in_master' });
+        else if (chosen.indexOf(raw) < 0) chosen.push(raw);
+      });
+      if (chosen.length) { g.items = chosen; g.picked = true; }
+    });
+    stripPageBreaks(out);
+    return { form: out, report: report };
+  }
+
+  function restyle(origRaw, newPlain) {
+    var lead = matchAt(STYLE_LEAD_SRC, origRaw, 0);
+    return (lead ? lead[0] : '') + textToLatex(newPlain);
+  }
+
+  function stripPageBreaks(form) {
+    function clean(x) { return x.replace(PAGE_BREAK_RE, ''); }
+    form.sections.forEach(function (s) {
+      ['head', 'tail', 'raw'].forEach(function (k) { if (typeof s[k] === 'string') s[k] = clean(s[k]); });
+      (s.entries || []).forEach(function (e) { e.head = clean(e.head); e.post = clean(e.post); });
+    });
+  }
+
+  function planIsClean(report) {
+    return !report.dropped.length && !report.reverted.length && !report.fallbacks.length;
+  }
+
+  // Lightweight check that a form object has the shape render() needs.
+  function validForm(form) {
+    return Boolean(form && form.version === FORM_VERSION && typeof form.preamble === 'string' &&
+      typeof form.postamble === 'string' && Array.isArray(form.sections));
+  }
+
+  root.AIH_cvCore = {
+    FORM_VERSION: FORM_VERSION, SYSTEM_PROMPT: SYSTEM_PROMPT,
+    parseMaster: parseMaster, render: render, optimize: optimize, masterView: masterView, jobText: jobText,
+    buildMessages: buildMessages, planSchema: planSchema, applyPlan: applyPlan, planIsClean: planIsClean,
+    latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
