@@ -51,24 +51,29 @@ export function thinkOption(model) {
   return /^qwen3:(0\.6|1\.7|4|8|14|32)b(-q\w+)?$/.test(model) ? { think: false } : {};
 }
 
-// One model answer as JSON. Two tries when the answer is not valid JSON, all
-// within timeoutMs. Error codes: model_timeout, model_not_found (404),
-// model_load_failed (Ollama answered with an error, e.g. out of memory),
-// model_unavailable (Ollama not reachable), model_bad_json.
+// One model answer as JSON, within timeoutMs. A second try is made when the
+// answer is not valid JSON or was cut off at the token limit (a small model
+// can loop inside a string); it samples a little more freely and penalises
+// repetition so it does not loop the same way. Error codes: model_timeout,
+// model_not_found (404), model_load_failed (Ollama answered with an error,
+// e.g. out of memory), model_unavailable (Ollama not reachable),
+// model_cut_off (hit the token limit twice), model_bad_json.
+export const MAX_ANSWER_TOKENS = 3000;
 export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 1000, fetchImpl = fetch, now = Date.now } = {}) {
   const end = now() + timeoutMs;
+  let last = 'model_bad_json';
   for (let attempt = 0; attempt < 2; attempt++) {
     const left = end - now();
     if (left <= 0) throw new JobError('model_timeout');
+    const options = attempt === 0
+      ? { temperature: 0.2, num_ctx: 8192, num_predict: MAX_ANSWER_TOKENS }
+      : { temperature: 0.6, repeat_penalty: 1.15, num_ctx: 8192, num_predict: MAX_ANSWER_TOKENS };
     let response, data;
     try {
       response = await fetchImpl(`${OLLAMA}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model, messages, format: schema, stream: false, ...thinkOption(model),
-          options: { temperature: 0.2, num_ctx: 8192, num_predict: 2000 }
-        }),
+        body: JSON.stringify({ model, messages, format: schema, stream: false, ...thinkOption(model), options }),
         signal: AbortSignal.timeout(left)
       });
       if (response.ok) data = await response.json();
@@ -76,11 +81,14 @@ export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 
       throw new JobError(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'model_timeout' : 'model_unavailable');
     }
     if (!response.ok) throw new JobError(response.status === 404 ? 'model_not_found' : 'model_load_failed');
+    if (data?.done_reason === 'length') { last = 'model_cut_off'; continue; }
     try {
       return JSON.parse(data?.message?.content || '');
-    } catch { /* try again */ }
+    } catch {
+      last = 'model_bad_json';
+    }
   }
-  throw new JobError('model_bad_json');
+  throw new JobError(last);
 }
 
 // Downloads a registry model the first time it is needed (the fallback is
@@ -119,7 +127,7 @@ export function usablePlan(form, plan) {
 // Chooses which model answers. The main model (14B) is used unless:
 //  - it gave no answer within the time limit (8 min) -> the 4B for the rest of the run;
 //  - it is missing or failed to load (e.g. out of memory) -> the 4B for the rest of the run;
-//  - its answer was broken JSON twice or named no entry -> the 4B redoes this CV;
+//  - its answer was broken JSON or cut off twice, or named no entry -> the 4B redoes this CV;
 //  - the run is close to its time limit -> the 4B for the remaining CVs.
 // Each answer says which model gave it and why the fallback was used.
 export function createRouter({
@@ -143,7 +151,7 @@ export function createRouter({
           const code = error instanceof JobError ? error.code : '';
           if (code === 'model_timeout') await switchOff(why = 'primary_timeout');
           else if (code === 'model_not_found' || code === 'model_load_failed') await switchOff(why = 'primary_' + code.slice(6));
-          else if (code === 'model_bad_json') why = 'primary_bad_json';
+          else if (code === 'model_bad_json' || code === 'model_cut_off') why = 'primary_' + code.slice(6);
           else throw error;
           if (!fallback) throw error;
         }

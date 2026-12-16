@@ -502,33 +502,41 @@
     return [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: user }];
   }
 
+  // Caps keep a looping model from writing forever: the JSON grammar must
+  // close each string and list in time. Texts one character over the fact
+  // guard's limits are reverted to the original.
+  var SUMMARY_MAX = 600, BULLET_MAX = 400, SKILL_MAX = 120;
+
   function planSchema(form) {
-    var entryIds = [], groupIds = [], summaryIds = [];
+    var entryIds = [], groupIds = [], summaryIds = [], entryCap = 0, bulletCap = 1, itemCap = 1;
     form.sections.forEach(function (s) {
-      if (s.kind === 'entries' && s.tailor === 'select') s.entries.forEach(function (e) { entryIds.push(e.id); });
-      if (s.kind === 'skills') s.groups.forEach(function (g) { if (!g.keep) groupIds.push(g.id); });
+      if (s.kind === 'entries' && s.tailor === 'select') {
+        entryCap += s.max_entries + CANDIDATE_EXTRA;
+        s.entries.forEach(function (e) { entryIds.push(e.id); bulletCap = Math.max(bulletCap, e.bullets.length); });
+      }
+      if (s.kind === 'skills') s.groups.forEach(function (g) { if (!g.keep) { groupIds.push(g.id); itemCap = Math.max(itemCap, g.items.length); } });
       if (s.kind === 'text' && !s.hidden) s.fields.forEach(function (f) { summaryIds.push(f.id); });
     });
     var props = {};
     if (summaryIds.length) {
       var sp = {};
-      summaryIds.forEach(function (id) { sp[id] = { type: 'string' }; });
+      summaryIds.forEach(function (id) { sp[id] = { type: 'string', maxLength: SUMMARY_MAX + 1 }; });
       props.summary = { type: 'object', additionalProperties: false, required: summaryIds, properties: sp };
     }
-    props.entries = { type: 'array', items: {
+    props.entries = { type: 'array', maxItems: Math.max(1, entryCap), items: {
       type: 'object', additionalProperties: false, required: ['id', 'score', 'bullets'],
       properties: {
         id: { type: 'string', enum: entryIds.length ? entryIds : ['none'] },
         score: { type: 'integer', minimum: 0, maximum: 10 },
-        bullets: { type: 'array', items: {
+        bullets: { type: 'array', maxItems: bulletCap, items: {
           type: 'object', additionalProperties: false, required: ['n', 'score', 'text'],
-          properties: { n: { type: 'integer', minimum: 0 }, score: { type: 'integer', minimum: 0, maximum: 10 },
-            text: { type: 'string' } } } } } } };
+          properties: { n: { type: 'integer', minimum: 0, maximum: bulletCap - 1 }, score: { type: 'integer', minimum: 0, maximum: 10 },
+            text: { type: 'string', maxLength: BULLET_MAX + 1 } } } } } } };
     var required = (summaryIds.length ? ['summary'] : []).concat(['entries']);
     if (groupIds.length) {
-      props.skills = { type: 'array', items: {
+      props.skills = { type: 'array', maxItems: groupIds.length, items: {
         type: 'object', additionalProperties: false, required: ['group', 'items'],
-        properties: { group: { type: 'string', enum: groupIds }, items: { type: 'array', items: { type: 'string' } } } } };
+        properties: { group: { type: 'string', enum: groupIds }, items: { type: 'array', maxItems: itemCap, items: { type: 'string', maxLength: SKILL_MAX } } } } };
       required.push('skills');
     }
     return { type: 'object', additionalProperties: false, required: required, properties: props };
@@ -670,7 +678,7 @@
         if (typeof nw !== 'string' || !nw.trim()) return;
         nw = nw.trim();
         var bad = unsupported(nw, allText);
-        if (bad.length || nw.length > 600) report.reverted.push({ field: f.id, unsupported: bad.length ? bad : ['too_long'] });
+        if (bad.length || nw.length > SUMMARY_MAX) report.reverted.push({ field: f.id, unsupported: bad.length ? bad : ['too_long'] });
         else if (squash(nw) !== latexToText(f.text)) f.text = restyle(f.text, nw);
       });
     });
@@ -717,7 +725,7 @@
           var nw = String(b.text || '').trim();
           if (nw && squash(nw) !== latexToText(orig.text)) {
             var bad = unsupported(nw, allowed);
-            if (bad.length || nw.length > 400) report.reverted.push({ entry: e.id, bullet: n, unsupported: bad.length ? bad : ['too_long'] });
+            if (bad.length || nw.length > BULLET_MAX) report.reverted.push({ entry: e.id, bullet: n, unsupported: bad.length ? bad : ['too_long'] });
             else nb.text = restyle(orig.text, nw);
           }
           kept.push(nb);
