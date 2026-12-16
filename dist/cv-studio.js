@@ -248,13 +248,13 @@
     model_access_disabled: 'AI model access is off for this account', not_invited: 'Account not invited',
     tailor_interrupted: 'Run was interrupted', opportunity_missing: 'Opportunity was deleted',
     cv_too_long: 'Could not fit on one page', model_timeout: 'Model took too long', model_load_failed: 'Model failed to load in the runner',
-    model_unusable_plan: 'Model answer picked nothing from your CV'
+    model_unusable_plan: 'Model answer picked nothing from your CV', model_cut_off: 'Model answer was cut off (it repeated itself)'
   };
 
   // Why the smaller fallback model made a CV instead of the main one.
   var fallbackReasons = {
     primary_timeout: 'main model too slow', primary_not_found: 'main model missing', primary_load_failed: 'main model failed to load',
-    primary_bad_json: 'main model answer broken', primary_unusable_plan: 'main model answer unusable', time_budget: 'run almost out of time'
+    primary_bad_json: 'main model answer broken', primary_cut_off: 'main model answer cut off', primary_unusable_plan: 'main model answer unusable', time_budget: 'run almost out of time'
   };
   function modelSummary(j) {
     if (!j.model) return '';

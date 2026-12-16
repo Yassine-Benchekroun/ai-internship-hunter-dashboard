@@ -578,32 +578,44 @@ def build_messages(form, opp):
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 
+# Caps keep a looping model from writing forever: the JSON grammar must close
+# each string and list in time. Texts one character over the fact guard's
+# limits are reverted to the original.
+SUMMARY_MAX, BULLET_MAX, SKILL_MAX = 600, 400, 120
+
+
 def plan_schema(form):
     """JSON schema for the plan, with ids limited to the real ones."""
-    entry_ids = [e["id"] for s in form["sections"] if s["kind"] == "entries" and s["tailor"] == "select" for e in s["entries"]]
-    group_ids = [g["id"] for s in form["sections"] if s["kind"] == "skills" for g in s["groups"] if not g.get("keep")]
+    selects = [s for s in form["sections"] if s["kind"] == "entries" and s["tailor"] == "select"]
+    entry_ids = [e["id"] for s in selects for e in s["entries"]]
+    entry_cap = max(1, sum(s["max_entries"] + CANDIDATE_EXTRA for s in selects))
+    bullet_cap = max([1] + [len(e["bullets"]) for s in selects for e in s["entries"]])
+    groups = [g for s in form["sections"] if s["kind"] == "skills" for g in s["groups"] if not g.get("keep")]
+    group_ids = [g["id"] for g in groups]
+    item_cap = max([1] + [len(g["items"]) for g in groups])
     summary_ids = [f["id"] for s in form["sections"] if s["kind"] == "text" and not s.get("hidden") for f in s["fields"]]
     props = {
-        "entries": {"type": "array", "items": {
+        "entries": {"type": "array", "maxItems": entry_cap, "items": {
             "type": "object", "additionalProperties": False, "required": ["id", "score", "bullets"],
             "properties": {
                 "id": {"type": "string", "enum": entry_ids or ["none"]},
                 "score": {"type": "integer", "minimum": 0, "maximum": 10},
-                "bullets": {"type": "array", "items": {
+                "bullets": {"type": "array", "maxItems": bullet_cap, "items": {
                     "type": "object", "additionalProperties": False, "required": ["n", "score", "text"],
-                    "properties": {"n": {"type": "integer", "minimum": 0}, "score": {"type": "integer", "minimum": 0, "maximum": 10},
-                                   "text": {"type": "string"}}}}}}},
+                    "properties": {"n": {"type": "integer", "minimum": 0, "maximum": bullet_cap - 1},
+                                   "score": {"type": "integer", "minimum": 0, "maximum": 10},
+                                   "text": {"type": "string", "maxLength": BULLET_MAX + 1}}}}}}},
     }
     required = ["entries"]
     if group_ids:
-        props["skills"] = {"type": "array", "items": {
+        props["skills"] = {"type": "array", "maxItems": len(group_ids), "items": {
             "type": "object", "additionalProperties": False, "required": ["group", "items"],
             "properties": {"group": {"type": "string", "enum": group_ids},
-                           "items": {"type": "array", "items": {"type": "string"}}}}}
+                           "items": {"type": "array", "maxItems": item_cap, "items": {"type": "string", "maxLength": SKILL_MAX}}}}}
         required.append("skills")
     if summary_ids:
         props = {"summary": {"type": "object", "additionalProperties": False, "required": summary_ids,
-                             "properties": {i: {"type": "string"} for i in summary_ids}}, **props}
+                             "properties": {i: {"type": "string", "maxLength": SUMMARY_MAX + 1} for i in summary_ids}}, **props}
         required.insert(0, "summary")
     return {"type": "object", "additionalProperties": False, "required": required, "properties": props}
 
@@ -750,7 +762,7 @@ def apply_plan(form, plan):
                 continue
             new = new.strip()
             bad = unsupported(new, all_text)
-            if bad or len(new) > 600:
+            if bad or len(new) > SUMMARY_MAX:
                 report["reverted"].append({"field": f["id"], "unsupported": bad or ["too_long"]})
             elif re.sub(r"\s+", " ", new) != latex_to_text(f["text"]):
                 f["text"] = restyle(f["text"], new)
@@ -799,7 +811,7 @@ def apply_plan(form, plan):
                 new = (b.get("text") or "").strip()
                 if new and re.sub(r"\s+", " ", new) != latex_to_text(orig["text"]):
                     bad = unsupported(new, allowed)
-                    if bad or len(new) > 400:
+                    if bad or len(new) > BULLET_MAX:
                         report["reverted"].append({"entry": e["id"], "bullet": n, "unsupported": bad or ["too_long"]})
                     else:
                         nb["text"] = restyle(orig["text"], new)
@@ -874,7 +886,7 @@ def repair_plan(form, plan):
         for fid, new in list(summary.items()):
             if fid not in fields:
                 del summary[fid]
-            elif not isinstance(new, str) or not new.strip() or unsupported(new.strip(), all_text) or len(new.strip()) > 600:
+            elif not isinstance(new, str) or not new.strip() or unsupported(new.strip(), all_text) or len(new.strip()) > SUMMARY_MAX:
                 summary[fid] = latex_to_text(fields[fid]["text"])
     by_id = {e["id"]: (s, e) for s in form["sections"] if s["kind"] == "entries" and s["tailor"] == "select" for e in s["entries"]}
     counts, entries = {}, []
@@ -892,7 +904,7 @@ def repair_plan(form, plan):
                 continue
             seen.add(n)
             new = (b.get("text") or "").strip() if isinstance(b.get("text"), str) else ""
-            if new and (unsupported(new, allowed) or len(new) > 400):
+            if new and (unsupported(new, allowed) or len(new) > BULLET_MAX):
                 new = ""
             bullets.append({"n": n, "score": b.get("score"), "text": new})
         if e["bullets"] and not bullets:

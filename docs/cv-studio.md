@@ -17,7 +17,12 @@ The PDF is attached to the matching email in the Email Outbox.
    limited to your real entries and skills groups:
    `{summary: {id: text}, entries: [{id, score, bullets: [{n, score, text}]}], skills: [{group, items}]}`.
    Scores (0 to 10) say how relevant each entry and bullet is to the job; the
-   model may list a couple more candidates than the CV keeps.
+   model may list a couple more candidates than the CV keeps. The schema also
+   caps every text (601 characters for a summary line, 401 for a bullet) and
+   every list, so a model that starts repeating itself has to close its
+   answer in time; a text at the cap is reverted to the original. An answer
+   cut off at the token limit (3,000) is retried once with repetition
+   penalised, then counts as a failed answer.
 3. **Fact check.** Every reworded bullet or summary line is checked against the
    master CV: a number, tool or name that is not there reverts that field to the
    original. Unknown ids, bullets and skills are dropped. Spoken languages, soft
@@ -58,7 +63,7 @@ per run; the rest stay queued for the next run).
 | --- | --- |
 | the 14B gives no answer within 8 minutes (`CV_PRIMARY_TIMEOUT_MIN`) | the rest of the run |
 | the 14B is missing or fails to load (for example out of memory) | the rest of the run |
-| the 14B answers with broken JSON twice, or names no entry of the CV | that CV only |
+| the 14B answers with broken JSON or is cut off at the token limit twice, or names no entry of the CV | that CV only |
 | less than 12 minutes are left in the run | the remaining CVs |
 
 The 4B is downloaded only when it is first needed. CV Studio shows which model

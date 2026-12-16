@@ -84,6 +84,16 @@ test('model helpers', async () => {
   assert.equal(sent.stream, false);
   const bad = async () => ({ ok: true, json: async () => ({ message: { content: 'not json' } }) });
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: bad }), (e) => e.code === 'model_bad_json');
+  // An answer cut off at the token limit is retried with repetition penalised.
+  const bodies = [];
+  const loops = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ done_reason: 'length', message: { content: '{"summary":{"s":"again again again' } }) }; };
+  await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: loops }), (e) => e.code === 'model_cut_off');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].options.num_predict, 3000);
+  assert.ok(bodies[1].options.repeat_penalty > 1 && bodies[1].options.temperature > bodies[0].options.temperature);
+  let n = 0;
+  const once = async () => ({ ok: true, json: async () => (n++ ? { done_reason: 'stop', message: { content: '{"entries":[]}' } } : { done_reason: 'length', message: { content: '{"en' } }) });
+  assert.deepEqual(await askModel([], {}, { model: 'm', fetchImpl: once }), { entries: [] });
   const missing = async () => ({ ok: false, status: 404 });
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: missing }), (e) => e.code === 'model_not_found');
   const oom = async () => ({ ok: false, status: 500 });
@@ -113,6 +123,9 @@ test('the 4B takes over when the 14B times out, for the rest of the run', async 
 test('a broken or empty 14B answer is redone by the 4B for that CV only', async () => {
   const d = deps({}, { big: ['model_bad_json', { entries: [{ id: 'nope' }] }, plan] });
   assert.equal((await processJob(job, d)).report.fallback_reason, 'primary_bad_json');
+  const cut = deps({}, { big: ['model_cut_off', plan] });
+  assert.equal((await processJob(job, cut)).report.fallback_reason, 'primary_cut_off');
+  assert.equal((await processJob(job, cut)).model, 'big');
   assert.equal((await processJob(job, d)).report.fallback_reason, 'primary_unusable_plan');
   const third = await processJob(job, d);
   assert.equal(third.model, 'big');
