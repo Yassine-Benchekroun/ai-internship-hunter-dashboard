@@ -6,7 +6,7 @@
 // pages, announcements) without structured job data, so regular discovery
 // skips them. This worker:
 //
-//   1. collect: searches for such pages (Brave Search) and/or reads the pages
+//   1. collect: searches for such pages (Tavily web search) and/or reads the pages
 //      listed in EMAIL_SOURCE_URLS, and keeps only pages whose text publishes
 //      an address for applications (the same finder discovery uses);
 //   2. extract: an open model (Ollama) reads each kept page into fields
@@ -35,7 +35,7 @@ const MAX_CANDIDATES = Math.min(Math.max(Number(env.EMAIL_MAX_CANDIDATES || 25),
 const MAX_QUERIES = Math.min(Math.max(Number(env.EMAIL_MAX_QUERIES || 6), 0), 16);
 const MODEL = env.EXTRACT_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
 
-// Searches for pages that ask for a CV by email. One Brave request each,
+// Searches for pages that ask for a CV by email. One Tavily request each,
 // counted against the same monthly search budget as discovery.
 export const DEFAULT_QUERIES = [
   '"stage PFE" "intelligence artificielle" "envoyer votre CV" Maroc',
@@ -168,13 +168,18 @@ function config() {
   return { db: rest(base, key), userId };
 }
 
-async function search(query, offset, key) {
-  const url = new URL('https://api.search.brave.com/res/v1/web/search');
-  url.search = new URLSearchParams({ q: query, count: '20', offset: String(offset), freshness: 'py' }).toString();
-  const response = await fetch(url, { headers: { Accept: 'application/json', 'X-Subscription-Token': key }, signal: AbortSignal.timeout(15000) });
+// Tavily web search (free plan: 1,000 searches a month, no card). Only the
+// result URLs are used; every page is then read and checked itself.
+async function search(query, key) {
+  const response = await fetch('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ query, max_results: 20, search_depth: 'basic', time_range: 'year' }),
+    signal: AbortSignal.timeout(20000),
+  });
   if (!response.ok) throw new Error('search_provider_request_failed');
   const data = await response.json();
-  return Array.isArray(data.web?.results) ? data.web.results.map(item => item?.url) : [];
+  return Array.isArray(data.results) ? data.results.map(item => item?.url) : [];
 }
 
 // Phase 1, no model: find pages that publish an application address.
@@ -185,7 +190,7 @@ async function collect() {
   const saved = new Set((await db(`opportunity_records?select=source_url&user_id=eq.${userId}&limit=5000`)).map(row => canonicalUrl(row.source_url)));
   const urls = new Set();
   for (const line of (env.EMAIL_SOURCE_URLS || '').split(/[\s,]+/)) { const url = allowedPageUrl(line); if (url) urls.add(url); }
-  const searchKey = env.BRAVE_SEARCH_API_KEY || '';
+  const searchKey = env.TAVILY_API_KEY || '';
   const queries = (env.EMAIL_SEARCH_QUERIES ? env.EMAIL_SEARCH_QUERIES.split('\n') : DEFAULT_QUERIES).map(q => q.trim()).filter(q => q && q.length <= 300).slice(0, MAX_QUERIES);
   if (searchKey) {
     for (const query of queries) {
@@ -193,7 +198,7 @@ async function collect() {
         const budget = await db('rpc/automation_reserve_discovery_search_request', { method: 'POST', body: JSON.stringify({ p_user_id: userId, p_requested_at: new Date().toISOString() }) });
         if (!budget?.allowed) { errors.add('search_request_budget_exhausted'); break; }
         counts.searches++;
-        for (const raw of await search(query, 0, searchKey)) { const url = allowedPageUrl(raw); if (url && urls.size < MAX_PAGES) urls.add(url); }
+        for (const raw of await search(query, searchKey)) { const url = allowedPageUrl(raw); if (url && urls.size < MAX_PAGES) urls.add(url); }
       } catch (error) { errors.add(/^[a-z_0-9]+$/.test(error.message) ? error.message : 'search_failed'); }
     }
   } else if (!urls.size) errors.add('search_provider_not_configured');
