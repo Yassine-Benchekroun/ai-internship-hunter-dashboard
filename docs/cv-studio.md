@@ -54,7 +54,7 @@ Every model call first reserves one model credit with
 `.github/workflows/cv-tailor.yml` runs every 15 minutes on GitHub's free runner
 (4 CPU cores, 16 GB memory, no GPU). If nothing is queued it stops after one
 database call. Otherwise it installs Ollama, Tectonic and fonts, downloads the
-models the queued CVs need and tailors them one at a time for up to 60 minutes (at most 8
+models the queued CVs need and tailors them one at a time for up to 80 minutes (at most 8
 per run; the rest stay queued for the next run).
 
 **Which model.** You pick the model for new CVs in CV Studio, next to the
@@ -63,8 +63,11 @@ Tailor, Tailor all, Redo, the Email Outbox and automatic CVs.
 
 | Model | On the GitHub runner (4 CPU cores, no GPU) | Time limit per CV |
 | --- | --- | --- |
-| 4B (default) | about 7 to 9 minutes per CV | 15 minutes (`CV_4B_TIMEOUT_MIN`) |
-| 14B | about 11 to 12 minutes per CV, plus about 3 minutes more setup | 30 minutes (`CV_14B_TIMEOUT_MIN`) |
+| 4B (default) | about 7 to 9 minutes per CV | 25 minutes (`CV_4B_TIMEOUT_MIN`) |
+| 14B | about 11 to 13 minutes per CV, plus about 3 minutes more setup | 40 minutes (`CV_14B_TIMEOUT_MIN`) |
+
+An answer is capped at 2,000 tokens (real ones take 650 to 1,200), so a model
+that starts repeating itself is stopped early and retried within its limit.
 
 The 14B is downloaded only when a queued CV asked for it, and a 14B CV is only
 started while its time limit still fits in the run (otherwise it waits for the
@@ -94,7 +97,7 @@ entries came back.
 | `CV_MODEL` | repository variable | `qwen3:14b` (the 14B) |
 | `CV_FALLBACK_MODEL` | repository variable | `qwen3:4b-instruct-2507-q4_K_M` (the 4B) |
 | `CV_MODEL_GGUF_URL`, `CV_FALLBACK_GGUF_URL` | repository variables | empty. Your fine-tuned 14B and 4B GGUFs from Colab; they replace the tags. |
-| `CV_14B_TIMEOUT_MIN`, `CV_4B_TIMEOUT_MIN` | repository variables | `30`, `15` |
+| `CV_14B_TIMEOUT_MIN`, `CV_4B_TIMEOUT_MIN` | repository variables | `40`, `25` |
 | `HF_TOKEN` | repository secret | only if the Hugging Face repo with the GGUFs is private |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | repository secrets | already set for the Email Outbox |
 
