@@ -1,8 +1,9 @@
 # Email Outbox and free automation
 
 The dashboard never sends an email on its own. You write an email, or open an
-AI draft, choose one of your sender accounts (up to three), attach a CV and pick the
-time. A free GitHub Actions job sends due emails every 15 minutes.
+AI draft, choose one of your sender accounts (up to three), attach a CV (and a
+cover letter, made by CV Studio when the posting asks for one, or your own PDF)
+and pick the time. A free GitHub Actions job sends due emails every 15 minutes.
 
 ## What runs, and where (all free)
 

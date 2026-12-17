@@ -71,6 +71,9 @@ export async function sendOne(row, { transportFor, download }) {
   if (row.attachment_path) {
     attachments.push({ filename: row.attachment_name || 'CV.pdf', content: await download(row.attachment_path), contentType: 'application/pdf' });
   }
+  if (row.cover_letter_path) {
+    attachments.push({ filename: row.cover_letter_name || 'Cover_Letter.pdf', content: await download(row.cover_letter_path), contentType: 'application/pdf' });
+  }
   const transport = transportFor(row.sender_address, config);
   const info = await transport.sendMail({
     from: row.sender_name ? { name: row.sender_name, address: row.sender_address } : row.sender_address,

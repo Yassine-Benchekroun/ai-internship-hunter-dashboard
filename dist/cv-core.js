@@ -948,11 +948,175 @@
       typeof form.postamble === 'string' && Array.isArray(form.sections));
   }
 
+  // ------------------------------------------------------------------
+  // Cover letters: only when the posting asks for one (or the member
+  // chose "always"). Same rules as the CV: the letter may only state facts
+  // written in the master CV; the job may only lend its own names.
+  // ------------------------------------------------------------------
+
+  var LETTER_ASK_RE = /cover(?:ing)?[\s-]+letters?|motivation(?:al)?[\s-]+letters?|letters?\s+of\s+(?:motivation|interest|intent)|lettres?\s+de\s+motivation|lettre\s+d['’]intention|anschreiben|motivationsschreiben|carta\s+de\s+(?:presentaci[oó]n|motivaci[oó]n)|lettera\s+di\s+(?:presentazione|motivazione)|motivatiebrief|sollicitatiebrief/i;
+  var LETTER_DECLINE_RE = /\b(?:no|without(?:\s+a)?|don['’]?t\s+need\s+a|do\s+not\s+need\s+a|not\s+(?:require|need)\s+a)\s+(?:cover(?:ing)?[\s-]+letters?|motivation(?:al)?[\s-]+letters?)|(?:cover(?:ing)?|motivation(?:al)?)[\s-]+letters?\s+(?:is|are)\s+not\s+(?:required|needed|necessary)|(?:pas|sans)\s+(?:de\s+)?lettre\s+de\s+motivation|kein(?:e|en)?\s+(?:anschreiben|motivationsschreiben)/i;
+  var LETTER_MODES = { when_asked: 1, always: 1, never: 1 };
+
+  function letterJobText(opp) {
+    opp = opp || {};
+    var req = Array.isArray(opp.requirements) ? opp.requirements.map(String).join(' \n ')
+      : opp.requirements && typeof opp.requirements === 'object' ? JSON.stringify(opp.requirements) : String(opp.requirements || '');
+    return String(opp.description || '') + ' \n ' + req;
+  }
+
+  // Does the posting ask for a cover letter? { asked, declined, phrase }
+  function coverLetterRequest(opp) {
+    var text = letterJobText(opp).replace(/\s+/g, ' ');
+    var declined = LETTER_DECLINE_RE.test(text);
+    var m = LETTER_ASK_RE.exec(text);
+    return { asked: Boolean(m) && !declined, declined: declined, phrase: m ? m[0] : null };
+  }
+
+  // mode: when_asked (default) | always | never.
+  // make: write a letter; required: the posting asked, so the email must not
+  // go out without it.
+  function coverLetterDecision(opp, mode) {
+    mode = LETTER_MODES[mode] ? mode : 'when_asked';
+    var r = coverLetterRequest(opp);
+    if (mode === 'never') return { make: false, required: false, reason: 'off' };
+    if (r.declined) return { make: false, required: false, reason: 'declined' };
+    if (r.asked) return { make: true, required: true, reason: 'asked', phrase: r.phrase };
+    if (mode === 'always') return { make: true, required: false, reason: 'always' };
+    return { make: false, required: false, reason: 'not_asked' };
+  }
+
+  // French when the posting reads French, otherwise English.
+  function letterLanguage(opp) {
+    var t = ' ' + String((opp && opp.description) || '').toLowerCase().replace(/[^a-zà-ÿ']+/g, ' ') + ' ';
+    var count = function (words) { return words.reduce(function (n, w) { return n + (t.split(' ' + w + ' ').length - 1); }, 0); };
+    var fr = count(['le', 'la', 'les', 'des', 'et', 'pour', 'vous', 'nous', 'une', 'dans', 'avec', 'sur']);
+    var en = count(['the', 'and', 'for', 'you', 'we', 'with', 'our', 'will', 'are', 'in', 'of', 'to']);
+    return fr > en ? 'fr' : 'en';
+  }
+
+  var LETTER_TEXT = {
+    en: { language: 'English', greeting: 'Dear Hiring Team,', closing: 'Kind regards,', re: 'Application for', dateLocale: 'en-GB' },
+    fr: { language: 'French', greeting: 'Madame, Monsieur,', closing: 'Je vous prie d\u2019agréer, Madame, Monsieur, l\u2019expression de mes salutations distinguées.', re: 'Candidature\u00a0:', dateLocale: 'fr-FR' }
+  };
+
+  var LETTER_PROMPT = [
+    'You write a short cover letter for a student applying to one job or research opportunity.',
+    'Rules:',
+    '1. Use only facts written in the CANDIDATE CV. Never add a tool, skill, number, employer, title, date, grade or result that the CV does not state.',
+    '2. You may name the organization and the position from the JOB and say why the work interests the candidate, but never claim a skill or experience the CV does not show.',
+    '3. Write 3 or 4 short paragraphs, 200 to 320 words in total: why this role; the two or three CV projects or experiences most relevant to the job and what they show; a short closing paragraph asking for an interview.',
+    '4. Do not write a greeting, an address, a date, a signature or placeholders such as [Name]; they are added separately.',
+    '5. Answer with JSON only.'
+  ].join('\n');
+
+  var LETTER_PARAGRAPH_MAX = 900;
+
+  function letterMessages(form, opp) {
+    var lang = LETTER_TEXT[letterLanguage(opp)];
+    var user = 'CANDIDATE CV\n' + masterView(form) + '\n\nJOB\n' + jobText(opp) + '\n\nWrite the letter in ' + lang.language + '. Return the JSON.';
+    return [{ role: 'system', content: LETTER_PROMPT }, { role: 'user', content: user }];
+  }
+
+  function letterSchema() {
+    return { type: 'object', additionalProperties: false, required: ['paragraphs'], properties: {
+      paragraphs: { type: 'array', minItems: 2, maxItems: 5, items: { type: 'string', maxLength: LETTER_PARAGRAPH_MAX } } } };
+  }
+
+  // Words a letter may use without the CV stating them.
+  var LETTER_SAFE = ' I Dear Sir Madam Madame Monsieur Mr Ms Mrs Dr Professor Prof Team Hiring HR ';
+
+  function words(s) { return (String(s).match(/[A-Za-zÀ-ÿ0-9]+/g) || []).length; }
+
+  // Fact guard for a letter: each sentence that names a number, tool or
+  // name not found in the CV (or in the job's own names) is dropped.
+  // Returns { ok, paragraphs, report }.
+  function checkCoverLetter(form, opp, answer) {
+    opp = opp || {};
+    var context = [opp.organization, opp.position, opp.research_area, opp.opportunity_type, opp.city, opp.country].filter(Boolean).join(' ');
+    // Fields side by side ({Acme Labs}{Rabat}) are read as separate words.
+    var spaced = latexToText(render(form).replace(/\}/g, '} ')) + ' ' + latexToText(form.preamble.replace(/\}/g, '} '));
+    var allowed = formText(form) + ' ' + spaced + ' ' + context + LETTER_SAFE;
+    var report = { dropped_sentences: 0, terms: [], words: 0 };
+    var list = answer && Array.isArray(answer.paragraphs) ? answer.paragraphs : [];
+    var paragraphs = [];
+    list.forEach(function (p) {
+      if (typeof p !== 'string' || p.length > LETTER_PARAGRAPH_MAX) { report.dropped_sentences++; return; }
+      var kept = squash(p).trim().split(/(?<=[.!?])\s+/).filter(function (sentence) {
+        if (!sentence) return false;
+        if (/[[\]{}<>]|\\/.test(sentence)) { report.dropped_sentences++; return false; }
+        var bad = unsupported(sentence, allowed);
+        if (bad.length) { report.dropped_sentences++; bad.forEach(function (t) { if (report.terms.indexOf(t) < 0) report.terms.push(t); }); return false; }
+        return true;
+      });
+      if (kept.length) paragraphs.push(kept.join(' '));
+    });
+    report.words = words(paragraphs.join(' '));
+    return { ok: paragraphs.length >= 2 && report.words >= 80, paragraphs: paragraphs, report: report };
+  }
+
+  // The candidate's name: the header's large text.
+  function candidateName(form) {
+    var doc = String(form.preamble || '').split('\\begin{document}').pop();
+    var m = /\\(?:Huge|huge|LARGE|Large)\s*(?:\\scshape\s*|\\bfseries\s*)*([^{}\\]+)/.exec(doc);
+    return m ? latexToText(m[1]).replace(/[^\p{L}\p{N} .'-]+/gu, '').trim() : '';
+  }
+
+  // Email and phone from the CV header, for the letter's header line.
+  function candidateContact(form) {
+    var doc = String(form.preamble || '').split('\\begin{document}').pop();
+    doc = doc.replace(/\\href\s*\{mailto:([^{}]*)\}/g, ' $1 ');
+    var text = latexToText(doc);
+    var email = (text.match(/[^\s@|,;()]+@[^\s@|,;()]+\.[A-Za-z]{2,}/) || [''])[0];
+    var phone = (text.match(/\+?\d[\d ().-]{7,}\d/) || [''])[0].trim();
+    return [email, phone].filter(Boolean);
+  }
+
+  var PLAIN_LETTER_PREAMBLE = '\\documentclass[11pt]{article}\n\\usepackage[margin=1in]{geometry}\n\\begin{document}\n';
+
+  // The letter as LaTeX. preamble: 'cv' reuses the CV's own preamble (same
+  // fonts and margins); 'plain' is a fallback that always compiles.
+  function renderCoverLetter(form, opp, paragraphs, options) {
+    options = options || {};
+    opp = opp || {};
+    var lang = LETTER_TEXT[options.language || letterLanguage(opp)] || LETTER_TEXT.en;
+    var name = candidateName(form);
+    var date = options.date || new Date();
+    var dateText = typeof date === 'string' ? date : date.toLocaleDateString(lang.dateLocale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    var head = PLAIN_LETTER_PREAMBLE;
+    var cvHead = String(form.preamble || '');
+    var at = cvHead.indexOf('\\begin{document}');
+    if (options.preamble !== 'plain' && at >= 0) head = cvHead.slice(0, at + '\\begin{document}'.length) + '\n';
+    var lines = [head,
+      '\\pagestyle{empty}\\setlength{\\parindent}{0pt}\\setlength{\\parskip}{0.8em}',
+      name ? '{\\Large\\textbf{' + textToLatex(name) + '}}\\par' : ''];
+    var contact = candidateContact(form);
+    if (contact.length) lines.push('{\\small ' + contact.map(textToLatex).join(' \\textbar{} ') + '}\\par');
+    lines.push('\\vspace{1em}', textToLatex(dateText) + '\\par');
+    if (opp.organization) lines.push(textToLatex(opp.organization) + '\\par');
+    if (opp.position) lines.push('\\textbf{' + textToLatex(lang.re + ' ' + opp.position) + '}\\par');
+    lines.push('\\vspace{0.5em}', textToLatex(lang.greeting) + '\\par');
+    paragraphs.forEach(function (p) { lines.push(textToLatex(p) + '\\par'); });
+    lines.push(textToLatex(lang.closing) + '\\par', '\\vspace{1.5em}');
+    if (name) lines.push(textToLatex(name) + '\\par');
+    lines.push('\\end{document}', '');
+    return lines.filter(function (l) { return l !== ''; }).join('\n') + '\n';
+  }
+
+  // The letter as plain text (shown in CV Studio).
+  function coverLetterText(opp, paragraphs, name) {
+    var lang = LETTER_TEXT[letterLanguage(opp)] || LETTER_TEXT.en;
+    return [lang.greeting].concat(paragraphs, [lang.closing], name ? [name] : []).join('\n\n');
+  }
+
   root.AIH_cvCore = {
     FORM_VERSION: FORM_VERSION, SYSTEM_PROMPT: SYSTEM_PROMPT,
     parseMaster: parseMaster, render: render, optimize: optimize, masterView: masterView, jobText: jobText,
     buildMessages: buildMessages, planSchema: planSchema, applyPlan: applyPlan, planIsClean: planIsClean,
     weighPlan: weighPlan,
+    coverLetterRequest: coverLetterRequest, coverLetterDecision: coverLetterDecision, letterLanguage: letterLanguage,
+    letterMessages: letterMessages, letterSchema: letterSchema, checkCoverLetter: checkCoverLetter, LETTER_PROMPT: LETTER_PROMPT,
+    renderCoverLetter: renderCoverLetter, coverLetterText: coverLetterText, candidateName: candidateName, candidateContact: candidateContact,
     latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
   };
 })(typeof window !== 'undefined' ? window : globalThis);
