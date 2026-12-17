@@ -6,10 +6,14 @@ name: CV tailor
 # to the matching scheduled email. When nothing is queued, the run stops
 # after one cheap database call.
 #
-# Models: Qwen3 14B answers first; Qwen3 4B takes over when the 14B gives no
-# answer within 8 minutes, fails to load, answers with broken JSON twice or
-# names no entry, or when the run is close to its time limit (see
-# scripts/tailor-cvs.mjs). CV Studio shows which model made each CV and why.
+# Models: with your fine-tuned GGUFs, the 4B makes every CV on its own: this
+# CPU runner cannot finish a 14B answer within its 8 minutes, so the 14B only
+# cost time. A CV the 4B cannot answer fails and can be queued again. On a
+# faster machine, CV_USE_14B=true puts the 14B first again, with the 4B taking
+# over when the 14B gives no answer within 8 minutes, fails to load, answers
+# with broken JSON twice or names no entry, or when the run is close to its
+# time limit (see scripts/tailor-cvs.mjs). CV Studio shows which model made
+# each CV and why.
 #
 # Settings (repo → Settings → Secrets and variables → Actions):
 # - secrets SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (same as the email sender)
@@ -20,7 +24,8 @@ name: CV tailor
 #   fine-tuned GGUFs from Colab (14B and 4B), e.g.
 #   https://huggingface.co/<you>/cv-tailor/resolve/main/cv-tailor-14b-q4_k_m.gguf
 #   (+ secret HF_TOKEN if the Hugging Face repo is private). They replace the tags.
-# - variable CV_PRIMARY_TIMEOUT_MIN (optional): minutes the 14B gets per CV. Default 8
+# - variable CV_USE_14B (optional): "true" puts the fine-tuned 14B first again
+# - variable CV_PRIMARY_TIMEOUT_MIN (optional): minutes the main model gets per CV. Default 8
 # Logs are public: the script prints only counts and error codes.
 
 on:
@@ -46,6 +51,7 @@ jobs:
       CV_FALLBACK_MODEL: ${{ vars.CV_FALLBACK_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
       CV_MODEL_GGUF_URL: ${{ vars.CV_MODEL_GGUF_URL }}
       CV_FALLBACK_GGUF_URL: ${{ vars.CV_FALLBACK_GGUF_URL }}
+      CV_USE_14B: ${{ vars.CV_USE_14B }}
       CV_PRIMARY_TIMEOUT_MIN: ${{ vars.CV_PRIMARY_TIMEOUT_MIN || '8' }}
       CV_RUN_BUDGET_MIN: '50'
       OLLAMA_MODELS: /home/runner/.ollama/models
@@ -63,7 +69,7 @@ jobs:
 
       # The 14B needs about 10 GB of disk: remove preinstalled SDKs this job never uses.
       - name: Free disk space
-        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != '' && (vars.CV_USE_14B == 'true' || vars.CV_FALLBACK_GGUF_URL == '')
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
       # Models are not cached (they would fill the 10 GB cache); LaTeX packages are.
@@ -87,6 +93,7 @@ jobs:
 
       # The main model is downloaded now; a registry fallback only when it is
       # needed. If the main model cannot be downloaded the worker uses the fallback.
+      # With both GGUFs, the fine-tuned 4B is the main model unless CV_USE_14B=true.
       - name: Start the models
         if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         env:
@@ -106,13 +113,17 @@ jobs:
               'PARAMETER stop "<|im_end|>"' 'PARAMETER temperature 0.2' 'PARAMETER num_ctx 8192' > "/tmp/custom/$1.Modelfile"
             ollama create "$1" -f "/tmp/custom/$1.Modelfile" > /dev/null && rm -f "/tmp/custom/$1.gguf"
           }
-          if [ -n "$CV_MODEL_GGUF_URL" ]; then
-            custom cv-tailor-14b "$CV_MODEL_GGUF_URL" $'\n<think>\n\n</think>\n' && echo "CV_MODEL=cv-tailor-14b" >> "$GITHUB_ENV" || echo "Main model: download failed"
+          if [ -n "$CV_FALLBACK_GGUF_URL" ] && { [ "$CV_USE_14B" != "true" ] || [ -z "$CV_MODEL_GGUF_URL" ]; }; then
+            custom cv-tailor-4b "$CV_FALLBACK_GGUF_URL" '' && printf 'CV_MODEL=cv-tailor-4b\nCV_FALLBACK_MODEL=none\n' >> "$GITHUB_ENV" || echo "Main model: download failed"
           else
-            ollama pull "$CV_MODEL" > /dev/null 2>&1 || echo "Main model: download failed"
-          fi
-          if [ -n "$CV_FALLBACK_GGUF_URL" ]; then
-            custom cv-tailor-4b "$CV_FALLBACK_GGUF_URL" '' && echo "CV_FALLBACK_MODEL=cv-tailor-4b" >> "$GITHUB_ENV" || echo "Fallback model: download failed"
+            if [ -n "$CV_MODEL_GGUF_URL" ]; then
+              custom cv-tailor-14b "$CV_MODEL_GGUF_URL" $'\n<think>\n\n</think>\n' && echo "CV_MODEL=cv-tailor-14b" >> "$GITHUB_ENV" || echo "Main model: download failed"
+            else
+              ollama pull "$CV_MODEL" > /dev/null 2>&1 || echo "Main model: download failed"
+            fi
+            if [ -n "$CV_FALLBACK_GGUF_URL" ]; then
+              custom cv-tailor-4b "$CV_FALLBACK_GGUF_URL" '' && echo "CV_FALLBACK_MODEL=cv-tailor-4b" >> "$GITHUB_ENV" || echo "Fallback model: download failed"
+            fi
           fi
           df -h / | tail -1 | awk '{print "Free disk: " $4}'
 

@@ -57,7 +57,16 @@ database call. Otherwise it installs Ollama, Tectonic and fonts, downloads the
 main model and tailors queued CVs one at a time for up to 50 minutes (at most 8
 per run; the rest stay queued for the next run).
 
-**Main model and fallback.** Qwen3 14B answers first. Qwen3 4B takes over:
+**Which model.** With your fine-tuned GGUFs set (`CV_MODEL_GGUF_URL` and
+`CV_FALLBACK_GGUF_URL`), the fine-tuned 4B makes every CV on its own. The
+GitHub runner has no GPU: on it the 14B could not finish one answer within its
+8 minutes, so every run lost 8 minutes before the 4B took over. The 4B takes
+about 6.5 minutes per CV there, PDF included. A CV the 4B cannot answer fails
+and can be queued again.
+
+On a faster machine, set the repository variable `CV_USE_14B` to `true` to put
+the 14B first again. Without the GGUFs, the stock Qwen3 14B tag answers first.
+In both cases Qwen3 4B takes over:
 
 | When | For |
 | --- | --- |
@@ -77,6 +86,7 @@ the 4B uses two.
 | `CV_MODEL` | repository variable | `qwen3:14b` |
 | `CV_FALLBACK_MODEL` | repository variable | `qwen3:4b-instruct-2507-q4_K_M` (`none` turns the fallback off) |
 | `CV_MODEL_GGUF_URL`, `CV_FALLBACK_GGUF_URL` | repository variables | empty. Your fine-tuned 14B and 4B GGUFs from Colab; they replace the tags. |
+| `CV_USE_14B` | repository variable | empty. `true` puts the fine-tuned 14B first again |
 | `CV_PRIMARY_TIMEOUT_MIN` | repository variable | `8` |
 | `HF_TOKEN` | repository secret | only if the Hugging Face repo with the GGUFs is private |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | repository secrets | already set for the Email Outbox |
