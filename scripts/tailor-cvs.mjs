@@ -3,7 +3,10 @@
 // For each job: reserve model credits, ask the open model (Ollama, JSON schema)
 // for a plan, apply it with the fact guard (dist/cv-core.js), render the LaTeX,
 // compile the PDF, upload it to the private application-files bucket and let
-// the database attach it to the matching scheduled email.
+// the database attach it to the matching scheduled email. When the posting
+// asks for a cover letter (or the member chose "always"), the same model
+// writes one, a fact guard drops any sentence the CV does not support, and
+// its PDF is attached to the same email.
 //
 // Logs are public on a public repository: only counts and error codes are
 // printed, never CV text, job text, model output or LaTeX logs.
@@ -32,6 +35,8 @@ const minutes = (v, d, lo, hi) => Math.min(Math.max(Number(v || d), lo), hi) * 6
 const BIG_TIMEOUT_MS = minutes(env.CV_14B_TIMEOUT_MIN, 40, 1, 120);
 const SMALL_TIMEOUT_MS = minutes(env.CV_4B_TIMEOUT_MIN, 25, 1, 60);
 const RUN_BUDGET_MS = minutes(env.CV_RUN_BUDGET_MIN, 80, 5, 300);
+// A cover letter is a shorter answer than a CV plan.
+const LETTER_TIMEOUT_MS = minutes(env.CV_LETTER_TIMEOUT_MIN, 15, 1, 60);
 // Time one CV needs after the model answered (compiles, upload).
 const FINISH_MS = 4 * 60 * 1000;
 const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
@@ -161,7 +166,7 @@ export function usablePlan(form, plan) {
 // Each answer says which model gave it and, for a 14B CV made by the 4B, why.
 export function createRouter({
   big = BIG, small = SMALL, ask, pull = pullModel, unload = unloadModel,
-  bigTimeoutMs = BIG_TIMEOUT_MS, smallTimeoutMs = SMALL_TIMEOUT_MS
+  bigTimeoutMs = BIG_TIMEOUT_MS, smallTimeoutMs = SMALL_TIMEOUT_MS, letterTimeoutMs = LETTER_TIMEOUT_MS
 }) {
   const state = { bigOff: null, pulled: new Set() };
   // Registry tags are pulled on first use; custom models are created by the workflow.
@@ -196,16 +201,34 @@ export function createRouter({
       const plan = await ask(small, messages, schema, smallTimeoutMs);
       if (!usablePlan(form, plan)) throw new JobError('model_unusable_plan');
       return { plan, model: small, fallback_reason: why };
+    },
+    // A cover letter, written by the model that made the CV. A 14B that
+    // fails hands the letter to the 4B (a timeout, missing model or load
+    // failure also switches the rest of the run to the 4B).
+    async letter(messages, schema, charge, model, timeoutMs = letterTimeoutMs) {
+      if (model === big && !state.bigOff) {
+        await charge();
+        try {
+          return { answer: await ask(big, messages, schema, Math.min(timeoutMs, bigTimeoutMs)), model: big };
+        } catch (error) {
+          const code = error instanceof JobError ? error.code : '';
+          if (code === 'model_timeout' || code === 'model_not_found' || code === 'model_load_failed') {
+            state.bigOff = 'primary_' + code.slice(6);
+            await unload(big);
+          } else if (code !== 'model_bad_json' && code !== 'model_cut_off') throw error;
+        }
+      }
+      await ready(small);
+      await charge();
+      return { answer: await ask(small, messages, schema, Math.min(timeoutMs, smallTimeoutMs)), model: small };
     }
   };
 }
 
 // "CV_First_Last.pdf" from the header's large name, else "CV.pdf".
-export function attachmentName(form) {
-  const doc = form.preamble.split('\\begin{document}').pop();
-  const m = /\\(?:Huge|huge|LARGE|Large)\s*(?:\\scshape\s*|\\bfseries\s*)*([^{}\\]+)/.exec(doc);
-  const name = m ? cv.latexToText(m[1]).replace(/[^\p{L}\p{N} .'-]+/gu, '').trim() : '';
-  return name ? `CV_${name.replace(/\s+/g, '_').slice(0, 80)}.pdf` : 'CV.pdf';
+export function attachmentName(form, prefix = 'CV') {
+  const name = cv.candidateName(form);
+  return name ? `${prefix}_${name.replace(/\s+/g, '_').slice(0, 80)}.pdf` : `${prefix}.pdf`;
 }
 
 function run(cmd, args, cwd, timeoutMs, capture = false) {
@@ -340,7 +363,7 @@ async function uploadPdf(objectPath, pdf) {
 
 export async function processJob(job, deps) {
   const { reserve, router, compile, upload } = deps;
-  let form, tex, pdf, plan = null, report = null, model = null;
+  let form, tex, pdf, plan = null, report = null, model = null, letter = null;
   if (job.mode === 'render') {
     if (!cv.validForm(job.input_form)) throw new JobError('form_invalid');
     form = job.input_form;
@@ -365,10 +388,55 @@ export async function processJob(job, deps) {
     form = fit.form; tex = fit.tex; pdf = fit.pdf;
     report = { ...applied.report, pages: fit.pages, shrunk: fit.shrunk, lines: fit.lines, fallback_reason: answer.fallback_reason,
       model_size: size, job_terms: weighed.report.terms, added_entries: weighed.report.added };
+    // Cover letter: when the posting asks for one, the CV is not delivered
+    // without it (the job fails and the email is never sent half-done).
+    // A letter made only because the member chose "always" may fail alone.
+    const decision = cv.coverLetterDecision(job.opportunity, job.cover_letter_mode);
+    report.cover_letter = { reason: decision.reason, required: decision.required };
+    if (decision.make) {
+      try {
+        letter = await writeCoverLetter(job, answer.model, { router, compile, charge });
+        report.cover_letter = { ...report.cover_letter, ...letter.report };
+      } catch (error) {
+        const code = error instanceof JobError ? error.code : 'cover_letter_failed';
+        if (decision.required) throw new JobError(code.startsWith('cover_letter_') ? code : 'cover_letter_' + code);
+        report.cover_letter.error = code;
+      }
+    }
   }
   const pdfPath = `${job.user_id}/${randomUUID()}-tailored-cv.pdf`;
   await upload(pdfPath, pdf);
-  return { plan, report, tailored_form: form, tex, pdf_path: pdfPath, attachment_name: attachmentName(form), model };
+  const result = { plan, report, tailored_form: form, tex, pdf_path: pdfPath, attachment_name: attachmentName(form), model };
+  if (letter) {
+    const letterPath = `${job.user_id}/${randomUUID()}-cover-letter.pdf`;
+    await upload(letterPath, letter.pdf);
+    Object.assign(result, { cover_letter_path: letterPath, cover_letter_name: attachmentName(job.master_form, 'Cover_Letter'), cover_letter_text: letter.text });
+  }
+  return result;
+}
+
+// Writes, checks and compiles the cover letter. Error codes:
+// cover_letter_unsupported (too little left after the fact guard), the
+// model's own codes, latex_compile_failed.
+export async function writeCoverLetter(job, model, { router, compile, charge }) {
+  const form = job.master_form, opp = job.opportunity;
+  const { answer, model: used } = await router.letter(cv.letterMessages(form, opp), cv.letterSchema(), charge, model);
+  const checked = cv.checkCoverLetter(form, opp, answer);
+  if (!checked.ok) throw new JobError('cover_letter_unsupported');
+  let built = null;
+  for (const preamble of ['cv', 'plain']) {
+    try {
+      built = await compile(cv.renderCoverLetter(form, opp, checked.paragraphs, { preamble }));
+      break;
+    } catch (error) {
+      if (!(error instanceof JobError) || error.code !== 'latex_compile_failed' || preamble === 'plain') throw error;
+    }
+  }
+  return {
+    pdf: built.pdf,
+    text: cv.coverLetterText(opp, checked.paragraphs, cv.candidateName(form)),
+    report: { model: used, pages: built.pages, words: checked.report.words, dropped_sentences: checked.report.dropped_sentences, unsupported_terms: checked.report.terms.length }
+  };
 }
 
 // How many CVs are queued, and how many of them asked for the 14B (the
@@ -400,7 +468,7 @@ async function main() {
     compile: (tex) => compilePdf(tex),
     upload: uploadPdf
   };
-  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0, small: 0, big: 0, fallback: 0 };
+  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0, small: 0, big: 0, fallback: 0, letters: 0 };
   const errors = new Set(), reasons = new Set();
   // One job at a time, so jobs that do not fit in this run stay queued. A
   // 14B CV is only started while its time limit still fits in the run.
@@ -415,6 +483,8 @@ async function main() {
       const result = await processJob(job, deps);
       const finished = await rpc('automation_finish_cv_job', { p_id: job.id, p_ok: true, p_result: result });
       counts.done++;
+      if (result.cover_letter_path) counts.letters++;
+      if (result.report?.cover_letter?.error) errors.add(result.report.cover_letter.error);
       counts.attached += Number(finished?.attached_emails || 0);
       counts.reverted += result.report ? result.report.reverted.length : 0;
       if (result.model === BIG) counts.big++;
@@ -428,7 +498,7 @@ async function main() {
     }
   }
   const tail = [errors.size ? `errors=${[...errors].join(',')}` : '', reasons.size ? `fallback_reasons=${[...reasons].join(',')}` : ''].filter(Boolean).join(' ');
-  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} model_4b=${counts.small} model_14b=${counts.big} fallbacks=${counts.fallback} attached_emails=${counts.attached} reverted_rewrites=${counts.reverted} minutes=${Math.round((Date.now() - started) / 60000)}${tail ? ' ' + tail : ''}`);
+  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} model_4b=${counts.small} model_14b=${counts.big} fallbacks=${counts.fallback} attached_emails=${counts.attached} cover_letters=${counts.letters} reverted_rewrites=${counts.reverted} minutes=${Math.round((Date.now() - started) / 60000)}${tail ? ' ' + tail : ''}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

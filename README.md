@@ -10,7 +10,7 @@ Write emails or approve AI drafts, pick one of up to three dedicated sender acco
 
 ## CV Studio
 
-Import your master CV as LaTeX. For each opportunity a free open model (Qwen3 via Ollama in GitHub Actions) picks and rewords only what is relevant, a fact check reverts anything not in your CV, the design stays exactly the same, and the PDF is attached to the matching email. Optional fine-tuning on Google Colab. See [docs/cv-studio.md](docs/cv-studio.md).
+Import your master CV as LaTeX. For each opportunity a free open model (Qwen3 via Ollama in GitHub Actions) picks and rewords only what is relevant, a fact check reverts anything not in your CV, the design stays exactly the same, and the PDF is attached to the matching email. When a posting asks for a cover letter, the same model writes one from your CV's facts only and it is attached too. Optional fine-tuning on Google Colab. See [docs/cv-studio.md](docs/cv-studio.md).
 
 ## Invited members
 
