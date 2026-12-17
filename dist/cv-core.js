@@ -757,6 +757,174 @@
     return { form: out, report: report };
   }
 
+  // ------------------------------------------------------------------
+  // Job match (used by the worker after the model, not part of the
+  // training port): the model's relevance scores are blended with how many
+  // of the job's exact tools and skills each entry, bullet and skill shows.
+  // Entries the model left out can come back when they match the job well,
+  // and matched skills go first so they survive the one-page cut. Only
+  // master CV content is selected or reordered; nothing is written.
+  // ------------------------------------------------------------------
+
+  // Each concept: the words that mean it, in English and French, normalized
+  // (lower case, no accents). A plural s, es or x is accepted.
+  var CONCEPTS = [
+    ['python', ['python']], ['pandas', ['pandas']], ['numpy', ['numpy']],
+    ['scikit-learn', ['scikit-learn', 'scikit learn', 'sklearn']],
+    ['pytorch', ['pytorch']], ['tensorflow', ['tensorflow', 'keras']],
+    ['sql', ['sql', 'postgresql', 'postgres', 'mysql', 'sqlite', 'pl/sql', 'pl/pgsql', 't-sql']],
+    ['nosql', ['nosql', 'mongodb']],
+    ['databases', ['database', 'databases', 'base de donnees', 'bases de donnees', 'bdd']],
+    ['machine learning', ['machine learning', 'apprentissage automatique', 'ml', 'supervised', 'unsupervised', 'classification', 'regression', 'logistic regression', 'svm', 'random forest', 'xgboost', 'clustering', 'roc-auc', 'f1-score', 'confusion matrix', 'confusion matrices']],
+    ['deep learning', ['deep learning', 'apprentissage profond', 'neural network', 'reseau de neurones', 'reseaux de neurones', 'cnn', 'pytorch', 'tensorflow']],
+    ['ai', ['ai', 'ia', 'intelligence artificielle', 'artificial intelligence', 'llm', 'llms', 'genai', 'generative ai', 'ia generative']],
+    ['computer vision', ['computer vision', 'vision par ordinateur', 'image processing', 'traitement d\'images', 'opencv', 'object detection']],
+    ['nlp', ['nlp', 'natural language processing', 'traitement automatique du langage', 'text mining']],
+    ['statistics', ['statistic', 'statistics', 'statistique', 'statistiques', 'statistical', 'probability', 'probabilite', 'probabilites', 'hypothesis testing']],
+    ['data analysis', ['data analysis', 'analyse de donnees', 'analyses de donnees', 'exploratory', 'exploratoire', 'eda', 'data analytics']],
+    ['data visualization', ['visualization', 'visualisation', 'dataviz', 'data viz', 'matplotlib', 'seaborn', 'plotly']],
+    ['dashboards', ['dashboard', 'tableau de bord', 'tableaux de bord', 'power bi', 'streamlit', 'grafana', 'kibana']],
+    ['power bi', ['power bi']],
+    ['pipelines', ['pipeline', 'etl', 'elt', 'airflow']],
+    ['automation', ['automation', 'automate', 'automated', 'automating', 'automatisation', 'automatiser', 'automatise', 'automatisee', 'github actions', 'ci/cd', 'cron']],
+    ['git', ['git', 'github', 'gitlab']], ['docker', ['docker', 'kubernetes', 'container']],
+    ['cloud', ['cloud', 'aws', 'azure', 'gcp', 'google cloud']],
+    ['apis', ['api', 'rest api', 'restful', 'rest/json', 'fastapi', 'flask', 'django']],
+    ['javascript', ['javascript', 'js']], ['typescript', ['typescript']], ['react', ['react', 'react.js']],
+    ['node.js', ['node.js', 'nodejs']], ['html/css', ['html', 'css']], ['java', ['java']], ['c++', ['c++', 'cpp']],
+    ['flutter', ['flutter', 'dart']], ['android', ['android', 'kotlin']], ['matlab', ['matlab', 'simulink']],
+    ['excel', ['excel']], ['big data', ['big data', 'spark', 'pyspark', 'hadoop']], ['linux', ['linux']],
+    ['security', ['cybersecurity', 'cybersecurite', 'cyber security', 'securite informatique', 'information security', 'ethical hacking', 'pentest', 'sqli']],
+    ['networks', ['network protocols', 'networking', 'networks & protocols', 'reseaux informatiques']],
+    ['iot', ['iot', 'embedded', 'embarque', 'embarques', 'arduino', 'raspberry pi']],
+    ['agile', ['agile', 'scrum']], ['uml', ['uml']],
+    ['optimization', ['optimization', 'optimisation', 'operations research', 'recherche operationnelle']],
+    ['mathematics', ['mathematics', 'mathematiques', 'linear algebra', 'algebre lineaire', 'calculus']]
+  ];
+  // Broad terms that many jobs and CVs mention count half.
+  var BROAD = { ai: true, pipelines: true, automation: true, databases: true, cloud: true, apis: true, git: true, mathematics: true, optimization: true };
+  var UNLISTED_SCORE = 4, SKILL_GROUPS_PICKED = 4, MODEL_SHARE = 0.3;
+
+  function normText(s) {
+    return String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\s+/g, ' ');
+  }
+
+  function termRe(form) {
+    return new RegExp('(?<![a-z0-9])' + escapeRe(form) + '(?:s|es|x)?(?![a-z0-9])');
+  }
+
+  // Built-in concepts plus each skill and project tool of the master CV, so
+  // a job naming one of them (e.g. "OpenCV", "Supabase") is matched too.
+  function vocabulary(form) {
+    var known = {}, out = CONCEPTS.map(function (c) {
+      c[1].forEach(function (f) { known[f] = true; });
+      return { id: c[0], weight: BROAD[c[0]] ? 0.5 : 1, res: c[1].map(termRe) };
+    });
+    function add(term) {
+      var t = normText(latexToText(term)).replace(/\([^)]*\)/g, '').trim();
+      if (t.length < 2 || t.length > 40 || known[t] || /^(and|et|the|les?|la)$/.test(t)) return;
+      known[t] = true;
+      out.push({ id: t, weight: 1, res: [termRe(t)] });
+    }
+    form.sections.forEach(function (s) {
+      if (s.kind === 'skills') s.groups.forEach(function (g) { if (!g.keep) g.items.forEach(add); });
+      if (s.kind === 'entries') s.entries.forEach(function (e) {
+        e.fields.forEach(function (f) { if (/,/.test(f)) latexToText(f).split(/,\s*/).forEach(add); });
+      });
+    });
+    return out;
+  }
+
+  function weighPlan(form, plan, opp, explain) {
+    var p = plan && typeof plan === 'object' && !Array.isArray(plan) ? clone(plan) : {};
+    var job = normText(jobText(opp || {}, 8000));
+    var wanted = vocabulary(form).filter(function (c) { return c.res.some(function (r) { return r.test(job); }); });
+    var report = { terms: wanted.length, added: [] };
+    if (!wanted.length) return { plan: p, report: report };
+    // The job's terms found in a text, and their weight (broad terms count half).
+    function found(text) {
+      var t = normText(latexToText(text)).replace(/sql injection/g, 'sqli');
+      return wanted.filter(function (c) { return c.res.some(function (r) { return r.test(t); }); });
+    }
+    function weight(list) { return list.reduce(function (t, c) { return t + c.weight; }, 0); }
+    function clamp(x) { return Math.min(10, Math.max(0, Math.round(x))); }
+    // Matching this much of the job counts as a full match.
+    var need = Math.max(3, Math.min(8, Math.ceil(weight(wanted) / 2)));
+    var modelEntries = {};
+    (Array.isArray(p.entries) ? p.entries : []).forEach(function (m) {
+      if (m && typeof m === 'object' && typeof m.id === 'string' && !modelEntries[m.id]) modelEntries[m.id] = m;
+    });
+
+    var entries = [];
+    form.sections.forEach(function (s) {
+      if (!(s.kind === 'entries' && s.tailor === 'select') || s.hidden) return;
+      var cands = s.entries.map(function (e, idx) {
+        var m = modelEntries[e.id];
+        var text = e.head + ' ' + e.fields.join(' ') + ' ' + e.bullets.map(function (b) { return b.text; }).join(' ');
+        var ms = m && typeof m.score === 'number' && isFinite(m.score) ? m.score : UNLISTED_SCORE;
+        var mb = m && Array.isArray(m.bullets) ? m.bullets : [];
+        var bullets = e.bullets.map(function (b, n) {
+          var mbb = mb.filter(function (x) { return x && typeof x === 'object' && x.n === n; })[0];
+          var bs = mbb && typeof mbb.score === 'number' && isFinite(mbb.score) ? mbb.score : UNLISTED_SCORE;
+          return { n: n, score: clamp(MODEL_SHARE * bs + (1 - MODEL_SHARE) * Math.min(10, 2 + 3 * weight(found(b.text)))), text: mbb && typeof mbb.text === 'string' ? mbb.text : '' };
+        }).sort(function (a, b) { return (b.score - a.score) || a.n - b.n; });
+        var matches = found(text);
+        if (explain) (report.why = report.why || {})[e.id] = matches.map(function (c) { return c.id; });
+        // An entry the model left out comes back only if it shows something the job asks for.
+        if (!m && !matches.length) return null;
+        return { idx: idx, listed: Boolean(m), entry: { id: e.id, score: clamp(MODEL_SHARE * ms + (1 - MODEL_SHARE) * Math.min(10, 10 * weight(matches) / need)), bullets: bullets } };
+      }).filter(Boolean);
+      cands.sort(function (a, b) { return (b.entry.score - a.entry.score) || (Number(b.listed) - Number(a.listed)) || a.idx - b.idx; });
+      cands.slice(0, s.max_entries + CANDIDATE_EXTRA).forEach(function (c) {
+        entries.push(c.entry);
+        if (!c.listed) report.added.push(c.entry.id);
+      });
+    });
+    p.entries = entries;
+
+    // Skills: the groups that together cover most of the job's terms are
+    // picked (greedy cover), with their matching items first. The others
+    // stay unpicked, so the one-page cut removes them first.
+    var modelSkills = {};
+    (Array.isArray(p.skills) ? p.skills : []).forEach(function (m) {
+      if (m && typeof m === 'object' && typeof m.group === 'string' && Array.isArray(m.items) && !modelSkills[m.group]) modelSkills[m.group] = m;
+    });
+    var groups = [], unmatched = [];
+    form.sections.forEach(function (s) {
+      if (s.kind !== 'skills') return;
+      s.groups.forEach(function (g) {
+        if (g.keep) return;
+        var m = modelSkills[g.id], terms = [];
+        var good = g.items.filter(function (x) {
+          var f = found(x);
+          f.forEach(function (c) { if (terms.indexOf(c) < 0) terms.push(c); });
+          return f.length > 0;
+        }).map(latexToText);
+        if (!terms.length) { if (m) unmatched.push(m); return; }
+        var rest = (m ? m.items.filter(function (x) { return typeof x === 'string'; }) : g.items.map(latexToText))
+          .filter(function (x) { return good.map(normText).indexOf(normText(x)) < 0; });
+        groups.push({ terms: terms, label: found(g.label).length, order: groups.length, pick: { group: g.id, items: good.concat(rest) } });
+      });
+    });
+    var covered = [], picked = [];
+    while (picked.length < SKILL_GROUPS_PICKED) {
+      var best = null, bestGain = 0;
+      groups.forEach(function (x) {
+        if (picked.indexOf(x) >= 0) return;
+        var gain = weight(x.terms.filter(function (c) { return covered.indexOf(c) < 0; })) + x.label / 10;
+        if (gain > bestGain) { best = x; bestGain = gain; }
+      });
+      if (!best || bestGain < 0.5) break;
+      picked.push(best);
+      best.terms.forEach(function (c) { if (covered.indexOf(c) < 0) covered.push(c); });
+    }
+    picked.sort(function (a, b) { return a.order - b.order; });
+    p.skills = picked.map(function (x) { return x.pick; });
+    if (p.skills.length < 3) p.skills = p.skills.concat(unmatched);
+    return { plan: p, report: report };
+  }
+
   function restyle(origRaw, newPlain) {
     var lead = matchAt(STYLE_LEAD_SRC, origRaw, 0);
     return (lead ? lead[0] : '') + textToLatex(newPlain);
@@ -784,6 +952,7 @@
     FORM_VERSION: FORM_VERSION, SYSTEM_PROMPT: SYSTEM_PROMPT,
     parseMaster: parseMaster, render: render, optimize: optimize, masterView: masterView, jobText: jobText,
     buildMessages: buildMessages, planSchema: planSchema, applyPlan: applyPlan, planIsClean: planIsClean,
+    weighPlan: weighPlan,
     latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
   };
 })(typeof window !== 'undefined' ? window : globalThis);
