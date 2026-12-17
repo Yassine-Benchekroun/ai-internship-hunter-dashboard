@@ -94,7 +94,7 @@ test('model helpers', async () => {
   const loops = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ done_reason: 'length', message: { content: '{"summary":{"s":"again again again' } }) }; };
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: loops }), (e) => e.code === 'model_cut_off');
   assert.equal(bodies.length, 2);
-  assert.equal(bodies[0].options.num_predict, 3000);
+  assert.equal(bodies[0].options.num_predict, 2000);
   assert.ok(bodies[1].options.repeat_penalty > 1 && bodies[1].options.temperature > bodies[0].options.temperature);
   let n = 0;
   const once = async () => ({ ok: true, json: async () => (n++ ? { done_reason: 'stop', message: { content: '{"entries":[]}' } } : { done_reason: 'length', message: { content: '{"en' } }) });
