@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan } from '../scripts/tailor-cvs.mjs';
+import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan, ollamaFetch } from '../scripts/tailor-cvs.mjs';
+import http from 'node:http';
 
 const cv = globalThis.AIH_cvCore;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const form0 = () => cv.parseMaster(readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8'));
 const form = form0();
-const job = { id: 'j1', user_id: 'u1', mode: 'tailor', master_form: form, opportunity: { position: 'ML intern', description: 'PyTorch' } };
+const job = { id: 'j1', user_id: 'u1', mode: 'tailor', model_size: '14b', master_form: form, opportunity: { position: 'ML intern', description: 'PyTorch' } };
+const job4b = { ...job, model_size: '4b' };
 const plan = { summary: { 'summary-1': 'Student in deep learning.' }, entries: [{ id: 'projects-1', score: 9, bullets: [{ n: 0, score: 8, text: '' }] }], skills: [] };
 
 // A router whose models answer from a script: answers[model] is a list of
@@ -24,7 +26,7 @@ function fakeRouter(answers = {}, options = {}) {
     if (typeof next === 'string') throw new JobError(next);
     return next;
   };
-  const router = createRouter({ primary: 'big', fallback: 'small', ask, pull: async () => true, unload: async () => {}, ...options });
+  const router = createRouter({ big: 'big', small: 'small', ask, pull: async () => true, unload: async () => {}, ...options });
   return { router, asked };
 }
 
@@ -53,8 +55,11 @@ test('a tailoring job reserves credits, applies the plan and uploads into the ow
   assert.equal(result.attachment_name, 'CV_Jane_Doe.pdf');
   assert.match(result.tex, /Landmark Detection/);
   assert.doesNotMatch(result.tex, /Calculator/);
-  // The plan picked no experience, so the first ones are kept and reported.
-  assert.deepEqual(result.report.fallbacks, [{ section: 'experience', why: 'no_entries_picked' }]);
+  // The plan picked no experience; the job match brings back the one that
+  // shows what the job asks for (ML, PyTorch), so no defaults are needed.
+  assert.deepEqual(result.report.added_entries, ['experience-1']);
+  assert.equal(result.report.job_terms, 3);
+  assert.deepEqual(result.report.fallbacks, []);
 });
 
 test('no model call without credits', async () => {
@@ -89,7 +94,7 @@ test('model helpers', async () => {
   const loops = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ done_reason: 'length', message: { content: '{"summary":{"s":"again again again' } }) }; };
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: loops }), (e) => e.code === 'model_cut_off');
   assert.equal(bodies.length, 2);
-  assert.equal(bodies[0].options.num_predict, 3000);
+  assert.equal(bodies[0].options.num_predict, 2000);
   assert.ok(bodies[1].options.repeat_penalty > 1 && bodies[1].options.temperature > bodies[0].options.temperature);
   let n = 0;
   const once = async () => ({ ok: true, json: async () => (n++ ? { done_reason: 'stop', message: { content: '{"entries":[]}' } } : { done_reason: 'length', message: { content: '{"en' } }) });
@@ -132,28 +137,46 @@ test('a broken or empty 14B answer is redone by the 4B for that CV only', async 
   assert.deepEqual(d.calls.asked, ['big', 'small', 'big', 'small', 'big']);
 });
 
-test('a 14B that cannot load, or a run close to its limit, switches to the 4B', async () => {
+test('a 14B that cannot load switches to the 4B for the rest of the run', async () => {
   const d = deps({}, { big: ['model_load_failed'] });
   await processJob(job, d);
   await processJob(job, d);
   assert.deepEqual(d.calls.asked, ['big', 'small', 'small']);
-  let t = 0;
-  const late = deps({}, {}, { now: () => t, deadline: 10 * 60 * 1000, primaryTimeoutMs: 8 * 60 * 1000 });
-  const result = await processJob(job, late);
-  assert.equal(result.report.fallback_reason, 'time_budget');
-  assert.deepEqual(late.calls.asked, ['small']);
-  assert.equal(late.calls.reserve, 1);
+  const gone = deps({}, { big: ['model_not_found'] });
+  assert.equal((await processJob(job, gone)).report.fallback_reason, 'primary_not_found');
 });
 
-test('without a fallback the 14B error is the job error', async () => {
-  const d = deps({}, { big: ['model_timeout'] }, { fallback: '' });
-  await assert.rejects(processJob(job, d), (e) => e.code === 'model_timeout');
-  const e = deps({}, { big: [{ entries: [] }] }, { fallback: '' });
-  await assert.rejects(processJob(job, e), (x) => x.code === 'model_unusable_plan');
-  const other = deps({ reserve: async () => ({ allowed: true }) }, { big: ['model_unavailable'] });
+test('a 4B CV is made by the 4B alone, and its errors are the job error', async () => {
+  const d = deps();
+  const result = await processJob(job4b, d);
+  assert.equal(result.model, 'small');
+  assert.equal(result.report.model_size, '4b');
+  assert.equal(result.report.fallback_reason, null);
+  assert.deepEqual(d.calls.asked, ['small']);
+  assert.equal(d.calls.reserve, 1);
+  // A job without a size (claimed before the choice existed) is a 4B CV.
+  const old = deps();
+  await processJob({ ...job, model_size: undefined }, old);
+  assert.deepEqual(old.calls.asked, ['small']);
+  const slow = deps({}, { small: ['model_timeout'] });
+  await assert.rejects(processJob(job4b, slow), (e) => e.code === 'model_timeout');
+  assert.deepEqual(slow.calls.asked, ['small']);
+  const empty = deps({}, { small: [{ entries: [] }] });
+  await assert.rejects(processJob(job4b, empty), (e) => e.code === 'model_unusable_plan');
+  const other = deps({}, { big: ['model_unavailable'] });
   await assert.rejects(processJob(job, other), (x) => x.code === 'model_unavailable');
   assert.equal(usablePlan(form, { entries: [{ id: 'projects-2' }] }), true);
   assert.equal(usablePlan(form, []), false);
+});
+
+test('each model gets its own time limit', async () => {
+  const limits = [];
+  const router = createRouter({ big: 'big', small: 'small', pull: async () => true, unload: async () => {},
+    bigTimeoutMs: 30, smallTimeoutMs: 15, ask: async (model, m, s, timeoutMs) => { limits.push([model, timeoutMs]); return plan; } });
+  const charge = async () => {};
+  await router.plan(form, [], {}, charge, '14b');
+  await router.plan(form, [], {}, charge, '4b');
+  assert.deepEqual(limits, [['big', 30], ['small', 15]]);
 });
 
 test('a CV that is too long is shortened until it fits one page', async () => {
@@ -205,4 +228,24 @@ test('page count from pdfinfo, the TeX log or the PDF', () => {
   assert.equal(pagesFrom({ pdfinfo: 'Title: x\nPages:          2\n' }), 2);
   assert.equal(pagesFrom({ log: 'Output written on cv.xdv (1 page, 2000 bytes).' }), 1);
   assert.equal(pagesFrom({ pdf: Buffer.from('<< /Type /Pages /Count 2 >> << /Type /Page >> << /Type/Page >>') }), 2);
+});
+
+test('Ollama calls wait for a late answer and stop only on their own signal', async () => {
+  // A non-streamed answer sends no headers until it is complete.
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => setTimeout(() => res.end(JSON.stringify({ got: JSON.parse(body) })), 300));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}/api/chat`;
+  try {
+    const response = await ollamaFetch(url, { body: JSON.stringify({ a: 1 }) });
+    assert.equal(response.ok, true);
+    assert.deepEqual(await response.json(), { got: { a: 1 } });
+    await assert.rejects(ollamaFetch(url, { body: '{}', signal: AbortSignal.timeout(50) }), (e) => e.name === 'AbortError' || e.name === 'TimeoutError');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

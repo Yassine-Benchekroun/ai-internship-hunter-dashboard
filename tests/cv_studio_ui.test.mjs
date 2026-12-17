@@ -109,6 +109,7 @@ test('scheduling a draft with a tailored CV queues the job and makes the email w
   const job = calls.find((c) => c[0] === 'insert' && c[1] === 'cv_tailor_jobs');
   assert.equal(job[2].opportunity_id, 'o1');
   assert.equal(job[2].email_draft_id, 'd1');
+  assert.equal(job[2].model_size, '4b', 'the 4B is the default model');
   const email = calls.find((c) => c[0] === 'insert' && c[1] === 'scheduled_emails')[2];
   assert.equal(email.wait_for_cv, true);
   assert.equal(email.cv_job_id, 'cv_tailor_jobs-new');
@@ -136,4 +137,22 @@ test('a ready tailored CV is attached directly', async () => {
   assert.equal(email.wait_for_cv, false);
   context.state.route = 'cv-studio';
   assert.match(context.routeHTML(), /Fact check: clean/);
+});
+
+test('the member picks the 4B or the 14B for new CVs', async () => {
+  const tables = {
+    cv_studio_profiles: [{ user_id: OWNER, form: { version: 1, preamble: '', postamble: '', sections: [] }, model_size: '4b' }],
+    cv_tailor_jobs: [{ id: 'j1', opportunity_id: 'o1', mode: 'tailor', status: 'queued', model_size: '14b', created_at: '2026-12-17T10:00:00Z', opportunity_records: { organization: 'Lab' } }],
+    email_drafts: [{ id: 'd1', opportunity_id: 'o2', opportunity_records: { organization: 'Lab B', position: 'Intern' } }]
+  };
+  const { context, calls } = await loadUi(tables);
+  const html = context.routeHTML();
+  assert.match(html, /id="cv-model"/);
+  assert.match(html, /<option value="4b" selected>4B model/);
+  assert.match(html, /14B model/, 'a queued CV shows the model it asked for');
+  await context.AIH_cvStudio.setModel('14b');
+  assert.equal(JSON.stringify(calls.find((c) => c[0] === 'update' && c[1] === 'cv_studio_profiles')[2]), '{"model_size":"14b"}');
+  assert.match(context.routeHTML(), /<option value="14b" selected>/);
+  await context.AIH_cvStudio.queue('o2');
+  assert.equal(calls.find((c) => c[0] === 'insert' && c[1] === 'cv_tailor_jobs')[2].model_size, '14b');
 });

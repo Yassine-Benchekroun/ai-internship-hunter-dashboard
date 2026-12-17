@@ -251,15 +251,29 @@
     model_unusable_plan: 'Model answer picked nothing from your CV', model_cut_off: 'Model answer was cut off (it repeated itself)'
   };
 
-  // Why the smaller fallback model made a CV instead of the main one.
+  // Why the 4B made a CV the member asked the 14B for.
   var fallbackReasons = {
-    primary_timeout: 'main model too slow', primary_not_found: 'main model missing', primary_load_failed: 'main model failed to load',
-    primary_bad_json: 'main model answer broken', primary_cut_off: 'main model answer cut off', primary_unusable_plan: 'main model answer unusable', time_budget: 'run almost out of time'
+    primary_timeout: '14B too slow', primary_not_found: '14B missing', primary_load_failed: '14B failed to load',
+    primary_bad_json: '14B answer broken', primary_cut_off: '14B answer cut off', primary_unusable_plan: '14B answer unusable', time_budget: 'run almost out of time'
   };
   function modelSummary(j) {
     if (!j.model) return '';
     var why = j.report && j.report.fallback_reason;
-    return ' · ' + j.model + (why ? ' (fallback: ' + (fallbackReasons[why] || why) + ')' : '');
+    return ' · ' + j.model + (why ? ' (made by the 4B: ' + (fallbackReasons[why] || why) + ')' : '');
+  }
+
+  // The model a member picks for new CVs (Tailor, Tailor all, Redo, the
+  // Email Outbox and automatic CVs): the 4B is faster, the 14B slower.
+  var MODEL_SIZES = [['4b', '4B model · faster (about 8 min per CV)'], ['14b', '14B model · slower (about 13 min per CV)']];
+  function modelSize() { return studio.profile && studio.profile.model_size === '14b' ? '14b' : '4b'; }
+  async function setModel(size) {
+    if (!studio.profile) { toast('Save your master CV first.', true); rerender(); return; }
+    size = size === '14b' ? '14b' : '4b';
+    var result = await client.from('cv_studio_profiles').update({ model_size: size }).eq('user_id', studio.userId);
+    if (result.error) { toast('Could not save the model choice.', true); rerender(); return; }
+    studio.profile.model_size = size;
+    toast((size === '14b' ? '14B' : '4B') + ' model for new CVs.');
+    rerender();
   }
 
   function guardSummary(report) {
@@ -279,13 +293,17 @@
     }).join('');
     var head = '<div class="panel table-panel" style="margin-top:12px"><div class="panel-head"><div><div class="panel-title">Tailored CVs</div>' +
       '<div class="panel-kicker">The free GitHub runner tailors queued CVs every 15 minutes and attaches each PDF to its scheduled email. ' + missing.length + ' AI draft' + (missing.length === 1 ? '' : 's') + ' without a CV.</div></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap">' + (studio.drafts.length ? '<select class="input" id="cv-opp" style="max-width:260px">' + oppOptions + '</select><button class="btn small primary" onclick="AIH_cvStudio.queueSelected()">Tailor</button>' : '') +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<select class="input" id="cv-model" style="max-width:260px" aria-label="Model for new CVs" onchange="AIH_cvStudio.setModel(this.value)">' +
+      MODEL_SIZES.map(function (m) { return '<option value="' + m[0] + '"' + (modelSize() === m[0] ? ' selected' : '') + '>' + h(m[1]) + '</option>'; }).join('') + '</select>' +
+      (studio.drafts.length ? '<select class="input" id="cv-opp" style="max-width:260px">' + oppOptions + '</select><button class="btn small primary" onclick="AIH_cvStudio.queueSelected()">Tailor</button>' : '') +
       (missing.length ? '<button class="btn small" onclick="AIH_cvStudio.queueMissing()">Tailor all ' + missing.length + '</button>' : '') + '</div></div>';
     if (!studio.jobs.length) return head + '<div class="empty-state">No tailored CVs yet.</div></div>';
     return head + '<div class="table-wrap"><table><thead><tr><th>Created</th><th>Opportunity</th><th>Status</th><th>Details</th><th></th></tr></thead><tbody>' +
       studio.jobs.map(function (j) {
         var o = j.opportunity_records || {};
-        var detail = j.status === 'failed' ? (jobErrors[j.error] || 'Error') : j.status === 'done' ? guardSummary(j.report) + modelSummary(j) : j.mode === 'render' ? 'Rebuild from your edits' : '';
+        var size = j.model_size === '14b' ? '14B' : '4B';
+        var detail = j.status === 'failed' ? (jobErrors[j.error] || 'Error') : j.status === 'done' ? guardSummary(j.report) + modelSummary(j) : j.mode === 'render' ? 'Rebuild from your edits' : size + ' model';
         return '<tr><td>' + h(new Date(j.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) + '</td><td>' + h(o.organization || '—') + '<div class="table-secondary">' + h(o.position || '') + '</div></td>' +
           '<td><span class="pill">' + h(jobLabels[j.status] || j.status) + '</span></td><td class="table-secondary">' + h(detail) + '</td><td>' +
           (j.status === 'done' ? '<button class="btn small primary" onclick="AIH_cvStudio.openPdf(\'' + h(j.id) + '\')">PDF</button> <button class="btn small ghost" onclick="AIH_cvStudio.downloadTex(\'' + h(j.id) + '\')">.tex</button> ' : '') +
@@ -300,9 +318,10 @@
     if (!studio.userId) return null;
     if (!studio.profile) { toast('Save your master CV first.', true); return null; }
     var draft = studio.drafts.find(function (d) { return d.opportunity_id === opportunityId; });
-    var result = await client.from('cv_tailor_jobs').insert({ user_id: studio.userId, opportunity_id: opportunityId, email_draft_id: draft ? draft.id : null, mode: 'tailor', status: 'queued' }).select('id').single();
+    var size = modelSize();
+    var result = await client.from('cv_tailor_jobs').insert({ user_id: studio.userId, opportunity_id: opportunityId, email_draft_id: draft ? draft.id : null, mode: 'tailor', status: 'queued', model_size: size }).select('id').single();
     if (result.error) { toast('Could not queue the CV.', true); return null; }
-    if (!quiet) { toast('Queued. The CV is ready within about 15 to 30 minutes.'); reload(); }
+    if (!quiet) { toast('Queued with the ' + (size === '14b' ? '14B' : '4B') + ' model. The CV is ready within about ' + (size === '14b' ? '20 to 40' : '15 to 30') + ' minutes.'); reload(); }
     return result.data.id;
   }
 
@@ -380,7 +399,7 @@
   if (client) client.auth.onAuthStateChange(function () { studio.loaded = false; if (state.route === 'cv-studio') rerender(); });
 
   window.AIH_cvStudio = {
-    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto,
+    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto, setModel: setModel,
     setMode: setMode, setLimit: setLimit, setBullet: setBullet, setText: setText, setSkills: setSkills, setKeep: setKeep,
     downloadMaster: downloadMaster, queue: queue, queueSelected: queueSelected, queueMissing: queueMissing, cancelJob: cancelJob,
     removeJob: removeJob, openPdf: openPdf, downloadTex: downloadTex, attachmentFor: attachmentFor, hasMaster: hasMaster, reload: reload,
