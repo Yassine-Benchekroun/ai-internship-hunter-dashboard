@@ -1,0 +1,37 @@
+<!doctype html><html><body>
+<form id="application-form" onsubmit="event.preventDefault(); window.submitted = true;">
+  <h2>Apply for this job</h2>
+  <div class="field"><label for="first_name">First Name*</label><input id="first_name" type="text" aria-required="true"></div>
+  <div class="field"><label for="last_name">Last Name*</label><input id="last_name" type="text" aria-required="true"></div>
+  <div class="field"><label for="preferred_name">Preferred First Name</label><input id="preferred_name" type="text"></div>
+  <div class="field"><label for="email">Email*</label><input id="email" type="text" aria-required="true" value=""></div>
+  <div class="field"><label for="phone">Phone</label><input id="phone" type="tel"></div>
+  <div role="group" aria-labelledby="resume-label"><div id="resume-label">Resume/CV*</div><label class="visually-hidden" for="resume">Attach</label><input id="resume" type="file" style="display:none"><button type="button">Attach</button></div>
+  <div role="group" aria-labelledby="cl-label"><div id="cl-label">Cover Letter</div><input id="cover_letter" type="file" style="display:none"></div>
+  <div class="field"><label for="question_1">LinkedIn Profile</label><input id="question_1" type="text" value="https://keep.me/already"></div>
+  <div class="select__container"><label for="question_2">Where is your university based?*</label>
+    <div class="select-shell remix-container"><div class="select__control remix-control"><div class="select__value-container"><div class="select__input-container">
+    <input id="question_2" class="select__input" role="combobox" aria-required="true" type="text" autocomplete="off"></div></div></div>
+    <div id="list_2" role="listbox"></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value="" style="opacity:0;height:1px;width:1px"></div></div>
+  <div class="select__container"><label for="question_5">English proficiency level*</label>
+    <div class="select-shell remix-container"><div class="select__control remix-control"><div class="select__single-value">Fluent</div><div class="select__input-container">
+    <input id="question_5" class="select__input" role="combobox" type="text"></div></div></div></div>
+  <div class="field"><label for="question_3">Are you willing to relocate?*</label><select id="question_3" required><option value="">Select...</option><option>Yes</option><option>No</option></select></div>
+  <div class="field"><label for="question_4">Why do you want to join us?*</label><textarea id="question_4" required></textarea></div>
+  <div class="field"><label for="gender">Gender</label><select id="gender"><option value="">Select...</option><option>Male</option><option>Female</option><option>Decline to self identify</option></select></div>
+  <div class="field"><label><input id="consent" type="checkbox"> I agree to the privacy policy*</label></div>
+  <button type="submit" id="submit">Submit application</button>
+</form>
+<script>
+  const box = document.getElementById('question_2'), list = document.getElementById('list_2');
+  const countries = ['Morocco', 'Mozambique', 'Germany', 'France'];
+  box.addEventListener('input', () => {
+    list.innerHTML = '';
+    countries.filter(c => c.toLowerCase().startsWith(box.value.toLowerCase()) && box.value).forEach(c => {
+      const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = c;
+      o.onclick = () => { box.value = c; list.innerHTML = ''; }; list.appendChild(o);
+    });
+  });
+  document.getElementById('submit').addEventListener('click', () => { window.submitClicked = true; });
+</script>
+</body></html>

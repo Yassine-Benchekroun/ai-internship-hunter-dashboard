@@ -1,0 +1,17 @@
+<!doctype html><html><body>
+<form onsubmit="event.preventDefault(); window.submitted = true;">
+  <ul>
+    <li class="application-question"><label><div class="application-label">Resume/CV<span>✱</span></div><input type="file" name="resume" style="opacity:0;position:absolute"></label></li>
+    <li class="application-question"><label><div class="application-label">Full name<span>✱</span></div><input type="text" name="name" required></label></li>
+    <li class="application-question"><label><div class="application-label">Email<span>✱</span></div><input type="email" name="email" required></label></li>
+    <li class="application-question"><label><div class="application-label">Phone</div><input type="text" name="phone"></label></li>
+    <li class="application-question"><label><div class="application-label">Current location</div><input type="text" name="location"></label></li>
+    <li class="application-question"><label><div class="application-label">GitHub URL</div><input type="text" name="urls[GitHub]"></label></li>
+    <li class="application-question"><div class="application-label">Will you now or in the future require sponsorship?<span>✱</span></div>
+      <ul><li><label><input type="radio" name="cards[0][field0]" value="Yes">Yes</label></li><li><label><input type="radio" name="cards[0][field0]" value="No">No</label></li></ul></li>
+    <li class="application-question"><label><div class="application-label">Additional information</div><textarea name="comments"></textarea></label></li>
+  </ul>
+  <button type="submit" id="btn-submit">Submit application</button>
+</form>
+<iframe src="data:text/html,hcaptcha.com/frame=challenge" style="visibility:hidden;width:400px;height:400px"></iframe>
+</body></html>
