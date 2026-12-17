@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan, ollamaFetch } from '../scripts/tailor-cvs.mjs';
+import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan, ollamaFetch, workerCount } from '../scripts/tailor-cvs.mjs';
 import http from 'node:http';
 
 const cv = globalThis.AIH_cvCore;
@@ -248,4 +248,22 @@ test('Ollama calls wait for a late answer and stop only on their own signal', as
     server.closeAllConnections();
     server.close();
   }
+});
+
+test('a big queue is shared between parallel runners, one per 10 CVs, capped', () => {
+  assert.equal(workerCount(0, 8), 0);
+  assert.equal(workerCount(1, 8), 1);
+  assert.equal(workerCount(10, 8), 1);
+  assert.equal(workerCount(11, 8), 2);
+  assert.equal(workerCount(230, 8), 8);
+  assert.equal(workerCount(230, 50), 20);
+  assert.equal(workerCount(30, 'x'), 3);
+  assert.equal(workerCount(-5, 8), 0);
+});
+
+test('the workflow runs the parallel runners and restarts itself only after progress', () => {
+  const yml = readFileSync(path.join(here, '../.github/workflows/cv-tailor.yml'), 'utf8');
+  assert.match(yml, /worker: \$\{\{ fromJSON\(needs\.plan\.outputs\.worker_list\) \}\}/);
+  assert.match(yml, /fromJSON\(steps\.check\.outputs\.pending\) < fromJSON\(needs\.plan\.outputs\.pending\)/);
+  assert.match(yml, /gh workflow run cv-tailor\.yml/);
 });

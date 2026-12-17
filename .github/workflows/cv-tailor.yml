@@ -26,6 +26,12 @@ name: CV tailor
 #   (written when the posting asks for one). Default 15
 # - variables CV_14B_TIMEOUT_MIN / CV_4B_TIMEOUT_MIN (optional): minutes each
 #   model gets per CV. Defaults 40 and 25
+# - variable CV_MAX_WORKERS (optional): most runners that tailor at once
+#   when many CVs are queued (about one per 10 queued CVs). Default 8
+# Big queues (Tailor all): the queued CVs are shared between parallel
+# runners, and when CVs are still queued at the end, the run starts the next
+# one itself instead of waiting for the schedule (GitHub often skips
+# scheduled runs when it is busy). It does so only if the run made progress.
 # Logs are public: the script prints only counts and error codes.
 
 on:
@@ -41,9 +47,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # One cheap database call: how many CVs are queued, and how many runners to use.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pending: ${{ steps.check.outputs.pending }}
+      pending_14b: ${{ steps.check.outputs.pending_14b }}
+      worker_list: ${{ steps.check.outputs.worker_list }}
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      CV_MAX_WORKERS: ${{ vars.CV_MAX_WORKERS || '8' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Anything queued?
+        id: check
+        run: node scripts/tailor-cvs.mjs --check
+
   tailor:
+    needs: plan
+    if: needs.plan.outputs.pending != '0' && needs.plan.outputs.pending != ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: ${{ fromJSON(needs.plan.outputs.worker_list) }}
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -55,6 +89,7 @@ jobs:
       CV_4B_TIMEOUT_MIN: ${{ vars.CV_4B_TIMEOUT_MIN || '25' }}
       CV_LETTER_TIMEOUT_MIN: ${{ vars.CV_LETTER_TIMEOUT_MIN || '15' }}
       CV_RUN_BUDGET_MIN: '80'
+      CV_JOB_LIMIT: '30'
       OLLAMA_MODELS: /home/runner/.ollama/models
       OLLAMA_MAX_LOADED_MODELS: '1'
     steps:
@@ -64,29 +99,24 @@ jobs:
           node-version: 22
       - run: npm ci --ignore-scripts --omit=dev
 
-      - name: Anything queued?
-        id: check
-        run: node scripts/tailor-cvs.mjs --check
-
       # The 14B needs about 10 GB of disk: remove preinstalled SDKs this job never uses.
       - name: Free disk space
-        if: steps.check.outputs.pending_14b != '0' && steps.check.outputs.pending_14b != ''
+        if: needs.plan.outputs.pending_14b != '0' && needs.plan.outputs.pending_14b != ''
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
 
       # Models are not cached (they would fill the 10 GB cache); LaTeX packages are.
       - name: Cache LaTeX packages
-        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         uses: actions/cache@v4
         with:
           path: /home/runner/.cache/Tectonic
           key: cv-tailor-tectonic-v1
 
       - name: Install Ollama, Tectonic and fonts
-        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         run: |
-          curl -fsSL https://ollama.com/install.sh | sh > /dev/null
+          # Parallel runners download at the same time: retry a dropped download.
+          for i in 1 2 3 4; do curl -fsSL --retry 3 https://ollama.com/install.sh | sh > /dev/null && break; [ "$i" = 4 ] && exit 1; sleep $((i * 15)); done
           sudo systemctl stop ollama 2>/dev/null || true
-          curl -fsSL -o /tmp/tectonic.tgz "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.15.0/tectonic-0.15.0-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/tectonic.tgz "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.15.0/tectonic-0.15.0-x86_64-unknown-linux-musl.tar.gz"
           sudo tar -xzf /tmp/tectonic.tgz -C /usr/local/bin tectonic
           echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | sudo debconf-set-selections
           sudo apt-get install -y -qq poppler-utils fonts-texgyre ttf-mscorefonts-installer > /dev/null 2>&1 || sudo apt-get install -y -qq poppler-utils fonts-texgyre > /dev/null
@@ -96,10 +126,9 @@ jobs:
       # CVs); the 14B only when a queued CV asked for it. A registry tag that
       # is not downloaded here is pulled by the worker when first needed.
       - name: Start the models
-        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PENDING_14B: ${{ steps.check.outputs.pending_14b }}
+          PENDING_14B: ${{ needs.plan.outputs.pending_14b }}
         run: |
           mkdir -p "$OLLAMA_MODELS" /tmp/custom
           nohup ollama serve > /tmp/ollama.log 2>&1 &
@@ -109,7 +138,7 @@ jobs:
           # with an empty think block, as in training.
           custom() {
             if [ -n "$HF_TOKEN" ]; then AUTH=(-H "Authorization: Bearer $HF_TOKEN"); else AUTH=(); fi
-            curl -fsSL "${AUTH[@]}" -o "/tmp/custom/$1.gguf" "$2" || return 1
+            curl -fsSL --retry 5 --retry-all-errors "${AUTH[@]}" -o "/tmp/custom/$1.gguf" "$2" || return 1
             printf '%s\n' "FROM /tmp/custom/$1.gguf" \
               'TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}' '{{ .Content }}<|im_end|>' "{{ end }}<|im_start|>assistant$3" '"""' \
               'PARAMETER stop "<|im_end|>"' 'PARAMETER temperature 0.2' 'PARAMETER num_ctx 8192' > "/tmp/custom/$1.Modelfile"
@@ -130,5 +159,32 @@ jobs:
           df -h / | tail -1 | awk '{print "Free disk: " $4}'
 
       - name: Tailor queued CVs
-        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != ''
         run: node scripts/tailor-cvs.mjs
+
+  # CVs still queued: start the next run now, but only if this run made
+  # progress (fewer CVs queued than at the start).
+  more:
+    needs: [plan, tailor]
+    if: always() && needs.plan.outputs.pending != '0' && needs.plan.outputs.pending != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Still queued?
+        id: check
+        run: node scripts/tailor-cvs.mjs --check
+      - name: Start the next run
+        if: steps.check.outputs.pending != '0' && steps.check.outputs.pending != '' && fromJSON(steps.check.outputs.pending) < fromJSON(needs.plan.outputs.pending)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run cv-tailor.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"

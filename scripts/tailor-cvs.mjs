@@ -43,6 +43,16 @@ const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
 const LATEX = env.LATEX_ENGINE || 'tectonic';
 const PAGE_LIMIT = Math.min(Math.max(Number(env.CV_PAGE_LIMIT || 1), 1), 3);
 
+// Parallel runners for a big queue: about one per CVS_PER_WORKER queued CVs,
+// at most CV_MAX_WORKERS (default 8). Each runner claims one CV at a time
+// (the claim skips CVs another runner holds), so they never share a CV.
+export const CVS_PER_WORKER = 10;
+export function workerCount(pending, max = env.CV_MAX_WORKERS) {
+  const cap = Math.min(Math.max(Math.floor(Number(max)) || 8, 1), 20);
+  const n = Math.max(Math.floor(Number(pending)) || 0, 0);
+  return n ? Math.min(Math.ceil(n / CVS_PER_WORKER), cap) : 0;
+}
+
 export class JobError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -353,12 +363,23 @@ export async function compilePdf(tex, { engine = LATEX } = {}) {
 
 async function uploadPdf(objectPath, pdf) {
   const encoded = objectPath.split('/').map(encodeURIComponent).join('/');
-  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/application-files/${encoded}`, {
-    method: 'POST',
-    headers: { ...supabaseHeaders(SERVICE_KEY), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
-    body: pdf
-  });
-  if (!response.ok) throw new JobError('pdf_upload_failed');
+  // Many runners upload at once: retry a dropped or busy upload. The path is
+  // new for every CV, so "already exists" on a retry means the first try worked.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let status = 0;
+    try {
+      const response = await fetch(`${SUPABASE_URL}/storage/v1/object/application-files/${encoded}`, {
+        method: 'POST',
+        headers: { ...supabaseHeaders(SERVICE_KEY), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
+        body: pdf
+      });
+      status = response.status;
+      if (response.ok || (attempt > 1 && status === 409)) return;
+    } catch { status = 0; }
+    if (status && status < 500 && status !== 429 && status !== 409) break;
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
+  }
+  throw new JobError('pdf_upload_failed');
 }
 
 export async function processJob(job, deps) {
@@ -450,8 +471,10 @@ async function check() {
     if (!response.ok) throw new Error(`queued_14b_http_${response.status}`);
     big = (await response.json()).length;
   }
-  console.log(`CV tailor: pending=${pending} pending_14b=${big}`);
-  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `pending=${pending}\npending_14b=${big}\n`);
+  const workers = workerCount(pending);
+  console.log(`CV tailor: pending=${pending} pending_14b=${big} workers=${workers}`);
+  const list = JSON.stringify(Array.from({ length: workers }, (_, i) => i + 1));
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `pending=${pending}\npending_14b=${big}\nworkers=${workers}\nworker_list=${list}\n`);
   return pending;
 }
 
