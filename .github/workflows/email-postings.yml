@@ -1,0 +1,73 @@
+name: Email postings
+
+# Free on public repositories. Daily at 06:30 UTC (07:30 Morocco), after
+# discovery: finds internship postings that ask for applications by email
+# (company and lab pages, PFE announcements), which job boards never do.
+# See scripts/find-email-postings.mjs. It saves postings and drafts only;
+# it never sends or schedules anything.
+#
+# The model step runs only when the collect step found pages that publish an
+# application address, so a day with nothing new costs one short job.
+#
+# Settings (repo → Settings → Secrets and variables → Actions):
+# - secrets SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (same as the email sender)
+# - secret SCHEDULE_OWNER_USER_ID: your Supabase user id (same value as the
+#   Edge Function secret)
+# - secret BRAVE_SEARCH_API_KEY: Brave Search API key. Each search counts
+#   against the app's monthly search budget (1,000)
+# - variable EMAIL_SOURCE_URLS (optional): pages to always check, separated by
+#   spaces or new lines (company career pages, lab internship pages)
+# - variable EMAIL_SEARCH_QUERIES (optional): one search per line; replaces the
+#   built-in Moroccan PFE and lab searches
+# - variable EXTRACT_MODEL (optional): Ollama tag. Default qwen3:4b-instruct-2507-q4_K_M
+# Logs are public: the script prints only counts and error codes.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: email-postings
+  cancel-in-progress: false
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SCHEDULE_OWNER_USER_ID: ${{ secrets.SCHEDULE_OWNER_USER_ID }}
+      BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+      EMAIL_SOURCE_URLS: ${{ vars.EMAIL_SOURCE_URLS }}
+      EMAIL_SEARCH_QUERIES: ${{ vars.EMAIL_SEARCH_QUERIES }}
+      EXTRACT_MODEL: ${{ vars.EXTRACT_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
+      OLLAMA_MODELS: /home/runner/.ollama/models
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+
+      - name: Find pages that ask for a CV by email
+        id: collect
+        run: node scripts/find-email-postings.mjs --collect
+
+      - name: Start the model
+        if: steps.collect.outputs.candidates != '0' && steps.collect.outputs.candidates != ''
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh > /dev/null
+          sudo systemctl stop ollama 2>/dev/null || true
+          mkdir -p "$OLLAMA_MODELS"
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:11434/api/version > /dev/null && break; sleep 1; done
+          ollama pull "$EXTRACT_MODEL" > /dev/null 2>&1 || echo "model: download failed"
+
+      - name: Read the pages and save postings
+        if: steps.collect.outputs.candidates != '0' && steps.collect.outputs.candidates != ''
+        run: node scripts/find-email-postings.mjs

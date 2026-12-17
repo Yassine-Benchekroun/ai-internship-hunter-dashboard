@@ -1,8 +1,9 @@
 # Email Outbox and free automation
 
 The dashboard never sends an email on its own. You write an email, or open an
-AI draft, choose one of your sender accounts (up to three), attach a CV and pick the
-time. A free GitHub Actions job sends due emails every 15 minutes.
+AI draft, choose one of your sender accounts (up to three), attach a CV (and a
+cover letter, made by CV Studio when the posting asks for one, or your own PDF)
+and pick the time. A free GitHub Actions job sends due emails every 15 minutes.
 
 ## What runs, and where (all free)
 
@@ -10,6 +11,7 @@ time. A free GitHub Actions job sends due emails every 15 minutes.
 | --- | --- | --- |
 | `send-emails` | every 15 minutes | Sends emails whose time has come. Each sender has a daily maximum (default 15, max 100); extra emails wait. Also keeps the free Supabase project from pausing. |
 | `daily-discovery` | 06:00 UTC (07:00 Morocco) | Runs `sync-profile`, then `discover-opportunities`. Discovery prepares drafts only. |
+| `email-postings` | 06:30 UTC | Searches for internship pages that ask for a CV by email (Moroccan PFE announcements, company and lab pages), has an open model read them, and saves each posting with a draft addressed to the email printed on the page. Never sends. See `.github/workflows/email-postings.yml` for its secrets. |
 | `keep-schedule-alive` | 1st of each month | Re-enables the workflow so GitHub's 60-day inactivity rule cannot turn it off. |
 
 GitHub emails you when a scheduled run fails. Actions logs are public on a

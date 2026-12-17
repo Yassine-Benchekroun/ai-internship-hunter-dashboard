@@ -3,7 +3,8 @@
 Import your master CV as LaTeX once. For each opportunity, an open model picks
 the most relevant projects and experiences, rewords their bullets, rewrites the
 summary and orders your skills. The design never changes and nothing is invented.
-The PDF is attached to the matching email in the Email Outbox.
+The PDF is attached to the matching email in the Email Outbox, together with a
+cover letter when the posting asks for one (see *Cover letters*).
 
 ## How it works
 
@@ -48,6 +49,47 @@ The PDF is attached to the matching email in the Email Outbox.
 
 Every model call first reserves one model credit with
 `automation_reserve_model_credits` (invited members, monthly limits).
+
+## Cover letters
+
+Some postings ask for a cover letter. The worker reads the posting's
+description and requirements for that request in English, French, German,
+Spanish, Italian and Dutch ("cover letter", "motivation letter", "lettre de
+motivation", "Anschreiben", ...), and ignores postings that say no letter is
+needed. In CV Studio you choose, next to the model:
+
+| Choice | What happens |
+| --- | --- |
+| Only when the posting asks (default) | A letter is written for postings that ask for one. |
+| For every CV | A letter is written for every tailored CV, unless the posting says not to send one. |
+| Never | No letters. |
+
+1. **Same model, same facts.** After the CV, the model that made it writes the
+   letter: 3 or 4 short paragraphs (200 to 320 words) in the posting's language
+   (French for French postings, otherwise English). It sees the same master CV
+   view and job text as the CV plan and answers with JSON paragraphs.
+2. **Fact check.** Every sentence that names a number, tool or name that is not
+   in your master CV (or in the job's own organization, position and place) is
+   removed. Placeholders like `[Name]` are removed too. If fewer than two
+   paragraphs or 80 words are left, the letter fails.
+3. **PDF.** The greeting, date, organization, *Application for <position>*,
+   closing and your name and contact line are added around the paragraphs, using
+   your CV's own preamble (same fonts and margins), or a plain one if that does
+   not compile. It goes to `application-files` as `<id>-cover-letter.pdf`.
+4. **Email.** The letter is attached to the same scheduled email as the CV, and
+   the sender attaches both files.
+
+**When it fails.** If the posting asked for a letter and it cannot be made, the
+whole CV job fails (*The posting asks for a cover letter, and it could not be
+made*) so the email is never sent without the letter; press *Redo*. A letter
+made only because you chose *For every CV* may fail alone: the CV is still
+delivered and CV Studio says the letter could not be made.
+
+Each letter reserves one more model credit. On the GitHub runner it adds about
+3 to 5 minutes with the 4B (`CV_LETTER_TIMEOUT_MIN`, default 15). CV Studio
+shows a *Cover letter* button for each CV that has one, and the Email Outbox
+shows it under the CV. In the Outbox you can also attach your own cover letter
+PDF to any email.
 
 ## Where the model runs
 

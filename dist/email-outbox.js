@@ -1,5 +1,6 @@
 // Email Outbox: the owner writes emails or takes AI drafts, picks one of up to three
-// dedicated sender accounts, attaches a CV and chooses the send time.
+// dedicated sender accounts, attaches a CV (and a cover letter when the
+// posting asks for one) and chooses the send time.
 // The browser only schedules. A GitHub Actions job sends due emails.
 // Mailbox passwords are never entered here; they live in GitHub secrets.
 (function () {
@@ -52,7 +53,7 @@
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
-        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
+        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position,contact,source_url)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
         client.storage.from(BUCKET).list(outbox.userId, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } })
       ]);
       var failed = results.find(function (r) { return r.error; });
@@ -60,7 +61,7 @@
       outbox.senders = results[0].data || [];
       outbox.emails = results[1].data || [];
       outbox.drafts = results[2].data || [];
-      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.name !== '.emptyFolderPlaceholder' && !/-tailored-cv\.pdf$/.test(f.name); });
+      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.name !== '.emptyFolderPlaceholder' && !/-(?:tailored-cv|cover-letter)\.pdf$/.test(f.name); });
       outbox.loaded = true;
     } catch (error) {
       outbox.error = 'Could not load the outbox. Check that the Supabase project is active and the outbox migration is applied.';
@@ -99,7 +100,7 @@
     attachment_unavailable: 'Attachment could not be loaded',
     send_interrupted: 'Interrupted while sending (not retried to avoid a duplicate)',
     send_failed: 'Sending failed',
-    tailored_cv_failed: 'Tailored CV could not be made (see CV Studio)'
+    tailored_cv_failed: 'Tailored CV or cover letter could not be made (see CV Studio)'
   };
 
   var MAX_SENDERS = 3;
@@ -158,13 +159,32 @@
     });
   }
 
+  // Postings that publish no application address are applied to through the
+  // employer's online form. Mirrors applicationFormUrl in discover-opportunities/contact.mjs.
+  function applicationFormUrl(sourceUrl) {
+    var url;
+    try { url = new URL(sourceUrl); } catch (e) { return null; }
+    if (url.protocol !== 'https:') return null;
+    var path = url.pathname.replace(/\/$/, '');
+    if (/^jobs(?:\.eu)?\.lever\.co$/i.test(url.hostname) && !/\/apply$/i.test(path)) return url.origin + path + '/apply';
+    if (url.hostname === 'jobs.ashbyhq.com' && !/\/application$/i.test(path)) return url.origin + path + '/application';
+    return url.href;
+  }
+
+  function recipientCell(d) {
+    if (d.recipient) return h(d.recipient);
+    var opp = d.opportunity_records || {};
+    var form = applicationFormUrl(opp.source_url);
+    return form ? '<a href="' + h(form) + '" target="_blank" rel="noopener noreferrer">Apply via online form</a>' : 'Missing';
+  }
+
   function draftsHTML() {
     if (!outbox.drafts.length) return '<div class="panel"><div class="panel-title">AI drafts</div><div class="empty-state">No drafts yet. Discovery prepares one per opportunity.</div></div>';
     var scheduledDrafts = new Set(outbox.emails.filter(function (e) { return e.status !== 'cancelled'; }).map(function (e) { return e.email_draft_id; }));
     return '<div class="panel table-panel"><div class="panel-head"><div><div class="panel-title">AI drafts ready to review</div><div class="panel-kicker">Open a draft, edit it, choose a sender and time. Nothing is sent until you schedule it.</div></div></div><div class="table-wrap"><table><thead><tr><th>Organization</th><th>Position</th><th>Recipient</th><th>Subject</th><th></th></tr></thead><tbody>' +
       outbox.drafts.map(function (d) {
         var opp = d.opportunity_records || {};
-        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + h(d.recipient || 'Missing') + '</td><td>' + h(d.subject || '') + '</td><td>' +
+        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + recipientCell(d) + '</td><td>' + h(d.subject || '') + '</td><td>' +
           (scheduledDrafts.has(d.id) ? '<span class="pill">Scheduled</span>' : '<button class="btn small primary" onclick="AIH_outbox.compose({draftId:\'' + h(d.id) + '\'})">Review &amp; schedule</button>') + '</td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -177,7 +197,7 @@
         var editable = ['scheduled', 'failed', 'cancelled'].indexOf(e.status) >= 0;
         var status = statusLabels[e.status] || e.status;
         var detail = e.status === 'sent' ? 'Sent ' + formatTime(e.sent_at) : (e.last_error ? (errorLabels[e.last_error] || 'Error') : (e.status === 'scheduled' && e.wait_for_cv && !e.attachment_path ? 'Waiting for its tailored CV' : ''));
-        return '<tr><td>' + h(formatTime(e.send_at)) + '</td><td>' + h(s ? s.email_address : 'Sender ' + e.sender_slot) + '</td><td>' + h(e.recipient) + '</td><td>' + h(e.subject) + '</td><td>' + h(e.attachment_name || (e.wait_for_cv ? 'Tailored CV (pending)' : '—')) + '</td>' +
+        return '<tr><td>' + h(formatTime(e.send_at)) + '</td><td>' + h(s ? s.email_address : 'Sender ' + e.sender_slot) + '</td><td>' + h(e.recipient) + '</td><td>' + h(e.subject) + '</td><td>' + h(e.attachment_name || (e.wait_for_cv ? 'Tailored CV (pending)' : '—')) + (e.cover_letter_path ? '<div class="table-secondary">+ ' + h(e.cover_letter_name || 'Cover letter') + '</div>' : '') + '</td>' +
           '<td><span class="pill">' + h(status) + '</span>' + (detail ? '<div class="table-secondary">' + h(detail) + '</div>' : '') + '</td><td>' +
           (editable ? '<button class="btn small ghost" onclick="AIH_outbox.compose({emailId:\'' + h(e.id) + '\'})">Edit</button> ' : '') +
           (e.status === 'scheduled' ? '<button class="btn small ghost" onclick="AIH_outbox.cancel(\'' + h(e.id) + '\')">Cancel</button> ' : '') +
@@ -210,10 +230,16 @@
       attachment_path: null,
       send_at: null
     };
-    var fileOptions = '<option value="">No attachment</option>' + outbox.files.map(function (f) {
-      var path = outbox.userId + '/' + f.name;
-      return '<option value="' + h(path) + '"' + (v.attachment_path === path ? ' selected' : '') + '>' + h(f.name.replace(/^[0-9a-f-]{36}-/, '')) + '</option>';
-    }).join('');
+    var fileOptionsFor = function (selected, none) {
+      return '<option value="">' + none + '</option>' + outbox.files.map(function (f) {
+        var path = outbox.userId + '/' + f.name;
+        return '<option value="' + h(path) + '"' + (selected === path ? ' selected' : '') + '>' + h(f.name.replace(/^[0-9a-f-]{36}-/, '')) + '</option>';
+      }).join('');
+    };
+    var fileOptions = fileOptionsFor(v.attachment_path, 'No attachment');
+    var tailoredLetter = v.cover_letter_path && /-cover-letter\.pdf$/.test(v.cover_letter_path);
+    var letterOptions = (tailoredLetter ? '<option value="' + h(v.cover_letter_path) + '" selected>' + h(v.cover_letter_name || 'Tailored cover letter') + '</option>' : '') +
+      fileOptionsFor(tailoredLetter ? null : v.cover_letter_path, 'No cover letter');
     var senderOptions = SLOTS.map(function (slot) {
       var s = sender(slot);
       return '<option value="' + slot + '"' + (Number(v.sender_slot) === slot ? ' selected' : '') + (s ? '' : ' disabled') + '>' + h(s ? s.email_address : 'Sender ' + slot + ' (not set up)') + '</option>';
@@ -222,9 +248,11 @@
     modal(existing ? 'Edit scheduled email' : 'Schedule an email', 'Review every word. It is sent exactly as written, at the time you choose.',
       '<div class="form-grid">' +
       '<div class="field"><label for="outbox-from">From</label><select class="input" id="outbox-from">' + senderOptions + '</select></div>' +
-      '<div class="field"><label for="outbox-to">To</label><input class="input" id="outbox-to" type="email" value="' + h(v.recipient) + '" placeholder="professor@university.edu"/></div>' +
+      '<div class="field"><label for="outbox-to">To</label><input class="input" id="outbox-to" type="email" value="' + h(v.recipient) + '" placeholder="professor@university.edu"/>' +
+      (draft && !v.recipient ? '<div class="table-secondary">This posting lists no application email. ' + recipientCell(draft) + ' instead, or enter an address the employer published.</div>' : '') + '</div>' +
       '<div class="field"><label for="outbox-when">Send at (your local time)</label><input class="input" id="outbox-when" type="datetime-local" value="' + h(v.send_at ? localInputValue(v.send_at) : defaultSendTime()) + '"/></div>' +
       '<div class="field"><label for="outbox-file">CV attachment (PDF)</label><select class="input" id="outbox-file">' + fileOptions + '</select><input id="outbox-upload" type="file" accept="application/pdf" style="margin-top:6px"/></div>' +
+      '<div class="field"><label for="outbox-letter">Cover letter (PDF, optional)</label><select class="input" id="outbox-letter">' + letterOptions + '</select><input id="outbox-letter-upload" type="file" accept="application/pdf" style="margin-top:6px"/></div>' +
       '</div>' + tailoredOptionHTML(v, existing ? existing.opportunity_id : (draft ? draft.opportunity_id : null)) +
       '<div class="field"><label for="outbox-subject">Subject</label><input class="input" id="outbox-subject" value="' + h(v.subject) + '"/></div>' +
       '<div class="field"><label for="outbox-body">Message</label><textarea class="input" id="outbox-body" rows="12">' + h(v.body) + '</textarea></div>',
@@ -237,11 +265,11 @@
     if (!opportunityId || !window.AIH_cvStudio) return '';
     var checked = v.wait_for_cv || (v.attachment_path && /-tailored-cv\.pdf$/.test(v.attachment_path)) || (!v.attachment_path && !v.id && window.AIH_cvStudio.hasMaster());
     return '<div class="field"><label class="table-secondary"><input type="checkbox" id="outbox-tailored"' + (checked ? ' checked' : '') + '/> ' +
-      'Attach the CV tailored for this opportunity (CV Studio). If it is not ready, it is made first and the email waits for it.</label></div>';
+      'Attach the CV tailored for this opportunity (CV Studio), and the cover letter if the posting asks for one. If they are not ready, they are made first and the email waits for them.</label></div>';
   }
 
-  async function uploadSelectedFile() {
-    var input = document.getElementById('outbox-upload');
+  async function uploadSelectedFile(inputId) {
+    var input = document.getElementById(inputId || 'outbox-upload');
     var file = input && input.files && input.files[0];
     if (!file) return null;
     if (file.type !== 'application/pdf' || file.size > 5 * 1024 * 1024) throw new Error('Attach a PDF smaller than 5 MB.');
@@ -268,15 +296,23 @@
       var attachmentName = attachmentPath ? attachmentPath.split('/').pop().replace(/^[0-9a-f-]{36}-/, '') : null;
       var uploaded = await uploadSelectedFile();
       if (uploaded) { attachmentPath = uploaded.path; attachmentName = uploaded.name; }
+      var letterSelect = document.getElementById('outbox-letter');
+      var letterPath = (letterSelect && letterSelect.value) || null;
+      var letterName = letterPath ? (letterSelect.options[letterSelect.selectedIndex].text || letterPath.split('/').pop().replace(/^[0-9a-f-]{36}-/, '')) : null;
+      var letterUpload = await uploadSelectedFile('outbox-letter-upload');
+      if (letterUpload) { letterPath = letterUpload.path; letterName = letterUpload.name; }
       var tailoredBox = document.getElementById('outbox-tailored');
       var tailored = { cv_job_id: null, wait_for_cv: false };
       if (tailoredBox && tailoredBox.checked && !uploaded && ctx.opportunityId) {
         tailored = await window.AIH_cvStudio.attachmentFor(ctx.opportunityId);
         attachmentPath = tailored.attachment_path; attachmentName = tailored.attachment_name;
+        // A cover letter made with the tailored CV replaces the one chosen here.
+        if (tailored.cover_letter_path && !letterUpload) { letterPath = tailored.cover_letter_path; letterName = tailored.cover_letter_name; }
       }
       var row = {
         user_id: outbox.userId, sender_slot: slot, recipient: recipient, subject: subject, body: body,
         attachment_path: attachmentPath, attachment_name: attachmentName,
+        cover_letter_path: letterPath, cover_letter_name: letterName,
         send_at: new Date(when).toISOString(), status: 'scheduled',
         opportunity_id: ctx.opportunityId || null, email_draft_id: ctx.draft ? ctx.draft.id : undefined,
         cv_job_id: tailored.cv_job_id, wait_for_cv: tailored.wait_for_cv

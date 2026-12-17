@@ -22,6 +22,8 @@ name: CV tailor
 #   fine-tuned GGUFs from Colab (14B and 4B), e.g.
 #   https://huggingface.co/<you>/cv-tailor/resolve/main/cv-tailor-14b-q4_k_m.gguf
 #   (+ secret HF_TOKEN if the Hugging Face repo is private). They replace the tags.
+# - variable CV_LETTER_TIMEOUT_MIN (optional): minutes for a cover letter
+#   (written when the posting asks for one). Default 15
 # - variables CV_14B_TIMEOUT_MIN / CV_4B_TIMEOUT_MIN (optional): minutes each
 #   model gets per CV. Defaults 40 and 25
 # - variable CV_MAX_WORKERS (optional): most runners that tailor at once
@@ -85,6 +87,7 @@ jobs:
       CV_FALLBACK_GGUF_URL: ${{ vars.CV_FALLBACK_GGUF_URL }}
       CV_14B_TIMEOUT_MIN: ${{ vars.CV_14B_TIMEOUT_MIN || '40' }}
       CV_4B_TIMEOUT_MIN: ${{ vars.CV_4B_TIMEOUT_MIN || '25' }}
+      CV_LETTER_TIMEOUT_MIN: ${{ vars.CV_LETTER_TIMEOUT_MIN || '15' }}
       CV_RUN_BUDGET_MIN: '80'
       CV_JOB_LIMIT: '30'
       OLLAMA_MODELS: /home/runner/.ollama/models

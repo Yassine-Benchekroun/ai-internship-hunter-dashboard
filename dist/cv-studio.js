@@ -48,7 +48,7 @@
       studio.retries = 0;
       var results = await Promise.all([
         client.from('cv_studio_profiles').select('*').eq('user_id', studio.userId).maybeSingle(),
-        client.from('cv_tailor_jobs').select('id,opportunity_id,email_draft_id,mode,status,report,pdf_path,attachment_name,model,error,created_at,finished_at,opportunity_records(organization,position)').order('created_at', { ascending: false }).limit(200),
+        client.from('cv_tailor_jobs').select('id,opportunity_id,email_draft_id,mode,status,report,pdf_path,attachment_name,model,model_size,error,cover_letter_path,cover_letter_name,created_at,finished_at,opportunity_records(organization,position)').order('created_at', { ascending: false }).limit(200),
         client.from('email_drafts').select('id,opportunity_id,opportunity_records(organization,position)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200)
       ]);
       var failed = results.find(function (r) { return r.error; });
@@ -248,8 +248,37 @@
     model_access_disabled: 'AI model access is off for this account', not_invited: 'Account not invited',
     tailor_interrupted: 'Run was interrupted', opportunity_missing: 'Opportunity was deleted',
     cv_too_long: 'Could not fit on one page', model_timeout: 'Model took too long', model_load_failed: 'Model failed to load in the runner',
-    model_unusable_plan: 'Model answer picked nothing from your CV', model_cut_off: 'Model answer was cut off (it repeated itself)'
+    model_unusable_plan: 'Model answer picked nothing from your CV', model_cut_off: 'Model answer was cut off (it repeated itself)',
+    cover_letter_unsupported: 'The posting asks for a cover letter, but too little of the model\'s letter passed the fact check',
+    cover_letter_model_timeout: 'The posting asks for a cover letter; the model took too long to write it',
+    cover_letter_model_bad_json: 'The posting asks for a cover letter; the model\'s letter was not valid JSON',
+    cover_letter_model_cut_off: 'The posting asks for a cover letter; the model\'s letter was cut off',
+    cover_letter_latex_compile_failed: 'The posting asks for a cover letter; its PDF did not compile'
   };
+  function jobError(code) {
+    if (jobErrors[code]) return jobErrors[code];
+    return /^cover_letter_/.test(code || '') ? 'The posting asks for a cover letter, and it could not be made' : 'Error';
+  }
+
+  // Cover letters: by default only when the posting asks for one.
+  var LETTER_MODES = [['when_asked', 'Cover letter · only when the posting asks'], ['always', 'Cover letter · for every CV'], ['never', 'Cover letter · never']];
+  function letterMode() { var m = studio.profile && studio.profile.cover_letter_mode; return m === 'always' || m === 'never' ? m : 'when_asked'; }
+  async function setLetterMode(mode) {
+    if (!studio.profile) { toast('Save your master CV first.', true); rerender(); return; }
+    mode = mode === 'always' || mode === 'never' ? mode : 'when_asked';
+    var result = await client.from('cv_studio_profiles').update({ cover_letter_mode: mode }).eq('user_id', studio.userId);
+    if (result.error) { toast('Could not save the cover letter choice.', true); rerender(); return; }
+    studio.profile.cover_letter_mode = mode;
+    toast(mode === 'always' ? 'New CVs come with a cover letter.' : mode === 'never' ? 'No cover letters.' : 'A cover letter is written when the posting asks for one.');
+    rerender();
+  }
+  var letterReasons = { asked: 'the posting asks for one', always: 'you asked for one with every CV' };
+  function letterSummary(j) {
+    var c = j.report && j.report.cover_letter;
+    if (j.cover_letter_path) return ' · Cover letter (' + (letterReasons[c && c.reason] || 'made') + (c && c.dropped_sentences ? ', ' + c.dropped_sentences + ' unsupported sentence' + (c.dropped_sentences > 1 ? 's' : '') + ' removed' : '') + ')';
+    if (c && c.error) return ' · Cover letter could not be made, CV only';
+    return '';
+  }
 
   // Why the 4B made a CV the member asked the 14B for.
   var fallbackReasons = {
@@ -296,6 +325,8 @@
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<select class="input" id="cv-model" style="max-width:260px" aria-label="Model for new CVs" onchange="AIH_cvStudio.setModel(this.value)">' +
       MODEL_SIZES.map(function (m) { return '<option value="' + m[0] + '"' + (modelSize() === m[0] ? ' selected' : '') + '>' + h(m[1]) + '</option>'; }).join('') + '</select>' +
+      '<select class="input" id="cv-letter" style="max-width:290px" aria-label="Cover letters" onchange="AIH_cvStudio.setLetterMode(this.value)">' +
+      LETTER_MODES.map(function (m) { return '<option value="' + m[0] + '"' + (letterMode() === m[0] ? ' selected' : '') + '>' + h(m[1]) + '</option>'; }).join('') + '</select>' +
       (studio.drafts.length ? '<select class="input" id="cv-opp" style="max-width:260px">' + oppOptions + '</select><button class="btn small primary" onclick="AIH_cvStudio.queueSelected()">Tailor</button>' : '') +
       (missing.length ? '<button class="btn small" onclick="AIH_cvStudio.queueMissing()">Tailor all ' + missing.length + '</button>' : '') + '</div></div>';
     if (!studio.jobs.length) return head + '<div class="empty-state">No tailored CVs yet.</div></div>';
@@ -303,10 +334,11 @@
       studio.jobs.map(function (j) {
         var o = j.opportunity_records || {};
         var size = j.model_size === '14b' ? '14B' : '4B';
-        var detail = j.status === 'failed' ? (jobErrors[j.error] || 'Error') : j.status === 'done' ? guardSummary(j.report) + modelSummary(j) : j.mode === 'render' ? 'Rebuild from your edits' : size + ' model';
+        var detail = j.status === 'failed' ? jobError(j.error) : j.status === 'done' ? guardSummary(j.report) + modelSummary(j) + letterSummary(j) : j.mode === 'render' ? 'Rebuild from your edits' : size + ' model';
         return '<tr><td>' + h(new Date(j.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) + '</td><td>' + h(o.organization || '—') + '<div class="table-secondary">' + h(o.position || '') + '</div></td>' +
           '<td><span class="pill">' + h(jobLabels[j.status] || j.status) + '</span></td><td class="table-secondary">' + h(detail) + '</td><td>' +
           (j.status === 'done' ? '<button class="btn small primary" onclick="AIH_cvStudio.openPdf(\'' + h(j.id) + '\')">PDF</button> <button class="btn small ghost" onclick="AIH_cvStudio.downloadTex(\'' + h(j.id) + '\')">.tex</button> ' : '') +
+          (j.status === 'done' && j.cover_letter_path ? '<button class="btn small" onclick="AIH_cvStudio.openLetter(\'' + h(j.id) + '\')">Cover letter</button> ' : '') +
           (j.status === 'queued' ? '<button class="btn small ghost" onclick="AIH_cvStudio.cancelJob(\'' + h(j.id) + '\')">Cancel</button> ' : '') +
           (['done', 'failed', 'cancelled'].indexOf(j.status) >= 0 && j.opportunity_id ? '<button class="btn small ghost" onclick="AIH_cvStudio.queue(\'' + h(j.opportunity_id) + '\')">Redo</button> ' : '') +
           (['done', 'failed', 'cancelled'].indexOf(j.status) >= 0 ? '<button class="btn small danger" onclick="AIH_cvStudio.removeJob(\'' + h(j.id) + '\')">Delete</button>' : '') +
@@ -349,12 +381,19 @@
     });
   }
 
-  async function openPdf(id) {
-    var job = studio.jobs.find(function (j) { return j.id === id; });
-    if (!job || !job.pdf_path) return;
-    var result = await client.storage.from(BUCKET).createSignedUrl(job.pdf_path, 300);
+  async function openFile(path) {
+    if (!path) return;
+    var result = await client.storage.from(BUCKET).createSignedUrl(path, 300);
     if (result.error) { toast('Could not open the PDF.', true); return; }
     window.open(result.data.signedUrl, '_blank', 'noopener');
+  }
+  function openPdf(id) {
+    var job = studio.jobs.find(function (j) { return j.id === id; });
+    return openFile(job && job.pdf_path);
+  }
+  function openLetter(id) {
+    var job = studio.jobs.find(function (j) { return j.id === id; });
+    return openFile(job && job.cover_letter_path);
   }
 
   async function downloadTex(id) {
@@ -369,11 +408,11 @@
     if (!studio.loaded) await load();
     var jobs = studio.jobs.filter(function (j) { return j.opportunity_id === opportunityId && j.mode === 'tailor'; });
     var ready = jobs.find(function (j) { return j.status === 'done' && j.pdf_path; });
-    if (ready) return { attachment_path: ready.pdf_path, attachment_name: ready.attachment_name || 'CV.pdf', cv_job_id: ready.id, wait_for_cv: false };
+    if (ready) return { attachment_path: ready.pdf_path, attachment_name: ready.attachment_name || 'CV.pdf', cover_letter_path: ready.cover_letter_path || null, cover_letter_name: ready.cover_letter_name || null, cv_job_id: ready.id, wait_for_cv: false };
     var open = jobs.find(function (j) { return j.status === 'queued' || j.status === 'running'; });
     var id = open ? open.id : await queue(opportunityId, true);
     if (!id) throw new Error('Could not prepare the tailored CV. Save your master CV in CV Studio first.');
-    return { attachment_path: null, attachment_name: null, cv_job_id: id, wait_for_cv: true };
+    return { attachment_path: null, attachment_name: null, cover_letter_path: null, cover_letter_name: null, cv_job_id: id, wait_for_cv: true };
   }
 
   function hasMaster() { return Boolean(studio.profile); }
@@ -381,7 +420,7 @@
   // ---------------------------------------------------------------------
 
   function studioHTML() {
-    var intro = pageIntro('Open model · fixed design', 'CV Studio', 'Your master CV as a form. For each opportunity an open model picks and rewords only what is relevant, the design stays the same, and the PDF is attached to the email.');
+    var intro = pageIntro('Open model · fixed design', 'CV Studio', 'Your master CV as a form. For each opportunity an open model picks and rewords only what is relevant, the design stays the same, and the PDF is attached to the email, with a cover letter when the posting asks for one.');
     if (!client || !core) return intro + '<div class="notice">Cloud backend is not configured.</div>';
     if (studio.loaded && !studio.userId && window.__AIH_OWNER_SESSION) studio.loaded = false;
     if (!studio.loaded) { if (!studio.pending) setTimeout(load, 0); return intro + '<div class="empty-state">Loading CV Studio…</div>'; }
@@ -399,10 +438,10 @@
   if (client) client.auth.onAuthStateChange(function () { studio.loaded = false; if (state.route === 'cv-studio') rerender(); });
 
   window.AIH_cvStudio = {
-    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto, setModel: setModel,
+    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto, setModel: setModel, setLetterMode: setLetterMode,
     setMode: setMode, setLimit: setLimit, setBullet: setBullet, setText: setText, setSkills: setSkills, setKeep: setKeep,
     downloadMaster: downloadMaster, queue: queue, queueSelected: queueSelected, queueMissing: queueMissing, cancelJob: cancelJob,
-    removeJob: removeJob, openPdf: openPdf, downloadTex: downloadTex, attachmentFor: attachmentFor, hasMaster: hasMaster, reload: reload,
+    removeJob: removeJob, openPdf: openPdf, openLetter: openLetter, downloadTex: downloadTex, attachmentFor: attachmentFor, hasMaster: hasMaster, reload: reload,
     preload: function () { if (!studio.loaded && !studio.loading) load(); }
   };
   var sidebar = document.getElementById('sidebar');
