@@ -75,6 +75,8 @@ try {
   console.log('Invited members, admin controls and model credit limits passed.');
   await db.exec(await readFile('supabase/tests/cv_studio.sql', 'utf8'));
   console.log('CV Studio jobs, owner guards, CV-waiting emails and worker contracts passed.');
+  await db.exec(await readFile('supabase/tests/cv_model_choice.sql', 'utf8'));
+  console.log('CV Studio model choice (4B/14B), saved size and size-filtered claims passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;

@@ -54,30 +54,47 @@ Every model call first reserves one model credit with
 `.github/workflows/cv-tailor.yml` runs every 15 minutes on GitHub's free runner
 (4 CPU cores, 16 GB memory, no GPU). If nothing is queued it stops after one
 database call. Otherwise it installs Ollama, Tectonic and fonts, downloads the
-main model and tailors queued CVs one at a time for up to 50 minutes (at most 8
+models the queued CVs need and tailors them one at a time for up to 60 minutes (at most 8
 per run; the rest stay queued for the next run).
 
-**Main model and fallback.** Qwen3 14B answers first. Qwen3 4B takes over:
+**Which model.** You pick the model for new CVs in CV Studio, next to the
+Tailor buttons. The choice is saved with your CV Studio settings and used by
+Tailor, Tailor all, Redo, the Email Outbox and automatic CVs.
+
+| Model | On the GitHub runner (4 CPU cores, no GPU) | Time limit per CV |
+| --- | --- | --- |
+| 4B (default) | about 7 to 9 minutes per CV | 15 minutes (`CV_4B_TIMEOUT_MIN`) |
+| 14B | about 11 to 12 minutes per CV, plus about 3 minutes more setup | 30 minutes (`CV_14B_TIMEOUT_MIN`) |
+
+The 14B is downloaded only when a queued CV asked for it, and a 14B CV is only
+started while its time limit still fits in the run (otherwise it waits for the
+next run). The 4B redoes a 14B CV when:
 
 | When | For |
 | --- | --- |
-| the 14B gives no answer within 8 minutes (`CV_PRIMARY_TIMEOUT_MIN`) | the rest of the run |
+| the 14B gives no answer within its time limit | the rest of the run |
 | the 14B is missing or fails to load (for example out of memory) | the rest of the run |
 | the 14B answers with broken JSON or is cut off at the token limit twice, or names no entry of the CV | that CV only |
-| less than 12 minutes are left in the run | the remaining CVs |
 
-The 4B is downloaded only when it is first needed. CV Studio shows which model
-made each CV and, for the 4B, why (for example *fallback: main model too slow*).
-A 14B answer on the CPU runner can take several minutes, so expect the 4B to be
-used on some runs. Each model call reserves its own credit, so a CV redone by
-the 4B uses two.
+A 4B CV the 4B cannot answer fails and can be redone. CV Studio shows which
+model made each CV and, for a 14B CV made by the 4B, why. Each model call
+reserves its own credit, so a CV redone by the 4B uses two.
+
+**Job match.** After the model answers, its relevance scores are blended with
+how many of the job's exact tools and skills (English or French: Python,
+pandas, SQL, statistics, dashboards, ...) each project, bullet and skill shows.
+A project the model left out comes back when it matches the job, and the
+skills groups that cover the job best are kept, with the matching skills
+first. Only your master CV's own content is picked or reordered, so the fact
+check still applies. The report records how many job terms matched and which
+entries came back.
 
 | Setting | Where | Default |
 | --- | --- | --- |
-| `CV_MODEL` | repository variable | `qwen3:14b` |
-| `CV_FALLBACK_MODEL` | repository variable | `qwen3:4b-instruct-2507-q4_K_M` (`none` turns the fallback off) |
+| `CV_MODEL` | repository variable | `qwen3:14b` (the 14B) |
+| `CV_FALLBACK_MODEL` | repository variable | `qwen3:4b-instruct-2507-q4_K_M` (the 4B) |
 | `CV_MODEL_GGUF_URL`, `CV_FALLBACK_GGUF_URL` | repository variables | empty. Your fine-tuned 14B and 4B GGUFs from Colab; they replace the tags. |
-| `CV_PRIMARY_TIMEOUT_MIN` | repository variable | `8` |
+| `CV_14B_TIMEOUT_MIN`, `CV_4B_TIMEOUT_MIN` | repository variables | `30`, `15` |
 | `HF_TOKEN` | repository secret | only if the Hugging Face repo with the GGUFs is private |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | repository secrets | already set for the Email Outbox |
 

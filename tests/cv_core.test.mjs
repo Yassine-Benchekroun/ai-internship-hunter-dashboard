@@ -230,3 +230,48 @@ test('the optimizer keeps the most relevant content that fits the line budget', 
   assert.match(cv.render(tight.form), /Trained a 3D CNN/);
   assert.equal(cv.optimize(cand, 3), null, 'one entry per section does not fit 3 lines');
 });
+
+test('job match: an entry the model skipped comes back when it shows what the job asks for', () => {
+  const form = cv.parseMaster(sample);
+  // The model listed only the Java calculator; the job wants PyTorch and a data pipeline.
+  const plan = { entries: [{ id: 'projects-2', score: 8, bullets: [{ n: 0, score: 8, text: '' }] }], skills: [] };
+  const opp = { position: 'Stagiaire Data & IA', description: 'Développement de modèles PyTorch, pipelines de données en Python.' };
+  const w = cv.weighPlan(form, plan, opp);
+  const ids = w.plan.entries.map((e) => e.id);
+  assert.ok(ids.includes('projects-1'), 'Landmark Detection (PyTorch) is brought back');
+  assert.ok(ids.includes('experience-1'), 'the ML internship (PyTorch, Python pipeline) is brought back');
+  assert.ok(!ids.includes('experience-2'), 'the web job shows nothing the job asks for');
+  assert.deepEqual(w.report.added.sort(), ['experience-1', 'projects-1']);
+  const p1 = w.plan.entries.find((e) => e.id === 'projects-1'), p2 = w.plan.entries.find((e) => e.id === 'projects-2');
+  assert.ok(p1.score > p2.score, 'the matching project outranks the one the model liked');
+  // The pipeline bullet of the internship ranks above "Wrote documentation".
+  const e1 = w.plan.entries.find((e) => e.id === 'experience-1');
+  assert.ok(e1.bullets.find((b) => b.n === 1).score > e1.bullets.find((b) => b.n === 2).score);
+  // Applied as usual: the CV keeps only master content.
+  const applied = cv.applyPlan(form, w.plan);
+  assert.deepEqual(applied.report.reverted, []);
+  assert.ok(cv.optimize(applied.form, null).form.sections.find((s) => s.id === 'projects').entries.some((e) => e.id === 'projects-1'));
+});
+
+test('job match: matched skills go first, in English or French, with odd hyphens', () => {
+  const form = cv.parseMaster(sample);
+  const opp = { position: 'Data intern', description: 'Maîtrise de Python et scikit\u2011learn, bases de données SQL, vision par ordinateur (OpenCV).' };
+  const w = cv.weighPlan(form, { entries: [], skills: [{ group: 'skills-2', items: ['React', 'FastAPI'] }] }, opp);
+  const byGroup = Object.fromEntries(w.plan.skills.map((s) => [s.group, s.items]));
+  assert.deepEqual(byGroup['skills-1'].slice(0, 2), ['Python', 'SQL']);
+  assert.equal(byGroup['skills-2'][0], 'OpenCV');
+  assert.ok(byGroup['skills-2'].includes('React'), "the model's own picks stay after the matches");
+  const applied = cv.applyPlan(form, w.plan);
+  assert.deepEqual(applied.report.dropped, []);
+});
+
+test('job match: nothing changes when the job names nothing from the CV, and SQL injection is not SQL', () => {
+  const form = cv.parseMaster(sample);
+  const plan = { entries: [{ id: 'projects-1', score: 9, bullets: [] }], skills: [] };
+  const w = cv.weighPlan(form, plan, { position: 'Barista', description: 'Coffee and customer service.' });
+  assert.equal(w.report.terms, 0);
+  assert.deepEqual(w.plan, plan);
+  const sec = cv.parseMaster(sample.replace('Python, Java, C++, SQL', 'Python, Java, C++, SQL injection awareness'));
+  const s = cv.weighPlan(sec, { entries: [], skills: [] }, { position: 'Data analyst', description: 'SQL and Excel.' });
+  assert.ok(!s.plan.skills.some((g) => g.items[0] === 'SQL injection awareness'));
+});
