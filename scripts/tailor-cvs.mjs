@@ -38,6 +38,16 @@ const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
 const LATEX = env.LATEX_ENGINE || 'tectonic';
 const PAGE_LIMIT = Math.min(Math.max(Number(env.CV_PAGE_LIMIT || 1), 1), 3);
 
+// Parallel runners for a big queue: about one per CVS_PER_WORKER queued CVs,
+// at most CV_MAX_WORKERS (default 8). Each runner claims one CV at a time
+// (the claim skips CVs another runner holds), so they never share a CV.
+export const CVS_PER_WORKER = 10;
+export function workerCount(pending, max = env.CV_MAX_WORKERS) {
+  const cap = Math.min(Math.max(Math.floor(Number(max)) || 8, 1), 20);
+  const n = Math.max(Math.floor(Number(pending)) || 0, 0);
+  return n ? Math.min(Math.ceil(n / CVS_PER_WORKER), cap) : 0;
+}
+
 export class JobError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
@@ -382,8 +392,10 @@ async function check() {
     if (!response.ok) throw new Error(`queued_14b_http_${response.status}`);
     big = (await response.json()).length;
   }
-  console.log(`CV tailor: pending=${pending} pending_14b=${big}`);
-  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `pending=${pending}\npending_14b=${big}\n`);
+  const workers = workerCount(pending);
+  console.log(`CV tailor: pending=${pending} pending_14b=${big} workers=${workers}`);
+  const list = JSON.stringify(Array.from({ length: workers }, (_, i) => i + 1));
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `pending=${pending}\npending_14b=${big}\nworkers=${workers}\nworker_list=${list}\n`);
   return pending;
 }
 

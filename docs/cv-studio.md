@@ -54,8 +54,16 @@ Every model call first reserves one model credit with
 `.github/workflows/cv-tailor.yml` runs every 15 minutes on GitHub's free runner
 (4 CPU cores, 16 GB memory, no GPU). If nothing is queued it stops after one
 database call. Otherwise it installs Ollama, Tectonic and fonts, downloads the
-models the queued CVs need and tailors them one at a time for up to 80 minutes (at most 8
-per run; the rest stay queued for the next run).
+models the queued CVs need and tailors them one at a time for up to 80 minutes.
+
+**Big queues (Tailor all).** The queued CVs are shared between parallel
+runners, about one per 10 queued CVs and at most 8 (`CV_MAX_WORKERS`, up to
+20). Each runner claims one CV at a time, so two runners never work on the
+same CV. When CVs are still queued at the end of a run, the run starts the
+next one itself instead of waiting for the schedule, which GitHub often skips
+when it is busy. It does so only if the run made progress, so a broken setup
+cannot loop. Each CV still uses one AI credit from your monthly limit; CVs
+past the limit fail with "Monthly AI credits used up".
 
 **Which model.** You pick the model for new CVs in CV Studio, next to the
 Tailor buttons. The choice is saved with your CV Studio settings and used by
