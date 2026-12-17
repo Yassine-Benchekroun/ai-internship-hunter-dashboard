@@ -340,12 +340,23 @@ export async function compilePdf(tex, { engine = LATEX } = {}) {
 
 async function uploadPdf(objectPath, pdf) {
   const encoded = objectPath.split('/').map(encodeURIComponent).join('/');
-  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/application-files/${encoded}`, {
-    method: 'POST',
-    headers: { ...supabaseHeaders(SERVICE_KEY), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
-    body: pdf
-  });
-  if (!response.ok) throw new JobError('pdf_upload_failed');
+  // Many runners upload at once: retry a dropped or busy upload. The path is
+  // new for every CV, so "already exists" on a retry means the first try worked.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let status = 0;
+    try {
+      const response = await fetch(`${SUPABASE_URL}/storage/v1/object/application-files/${encoded}`, {
+        method: 'POST',
+        headers: { ...supabaseHeaders(SERVICE_KEY), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
+        body: pdf
+      });
+      status = response.status;
+      if (response.ok || (attempt > 1 && status === 409)) return;
+    } catch { status = 0; }
+    if (status && status < 500 && status !== 429 && status !== 409) break;
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 5000));
+  }
+  throw new JobError('pdf_upload_failed');
 }
 
 export async function processJob(job, deps) {
