@@ -75,10 +75,25 @@ function importUrls(input: unknown): string[] {
   return [...new Set(urls)];
 }
 
+// Web search through Tavily (free plan: 1,000 searches a month, no card).
+// Returns result URLs only; titles and snippets are never used as evidence.
+export async function tavilySearch(query: string, key: string, timeoutMs: number): Promise<string[]> {
+  const response = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ query, max_results: 20, search_depth: "basic" }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw new Error("search_provider_request_failed");
+  const data = await response.json();
+  return Array.isArray(data?.results) ? data.results.map((item: any) => item?.url) : [];
+}
+type Searcher = (query: string, key: string, timeoutMs: number) => Promise<unknown[]>;
+
 export async function* candidateSources(config: any, errors: string[],
-  options: { deadline: number; searchKey?: string; retryUrls?: string[]; fetcher?: typeof fetchText; now?: () => number;
+  options: { deadline: number; searchKey?: string; retryUrls?: string[]; searcher?: Searcher; now?: () => number;
     reserveSearch?: () => Promise<{ allowed: boolean }> }) {
-  const { deadline, searchKey: key, retryUrls = [], fetcher = fetchText, now = Date.now, reserveSearch } = options;
+  const { deadline, searchKey: key, retryUrls = [], searcher = tavilySearch, now = Date.now, reserveSearch } = options;
   const visited = new Set<string>();
   const direct: CandidateSource[] = [];
   for (const entry of config.approved_search_sources ?? []) {
@@ -110,45 +125,35 @@ export async function* candidateSources(config: any, errors: string[],
     return;
   }
 
-  // Check each approved search group before asking any group for a deeper
-  // page. Yield result URLs immediately so verification shares the same
-  // deadline instead of waiting for every search request.
-  const activeQueries = [...new Set<string>(queries.slice(0, 16))];
-  for (let offset = 0; offset < 3 && activeQueries.length; offset++) {
-    for (const query of [...activeQueries]) {
-      if (now() >= deadline) { errors.push("discovery_time_budget_reached"); return; }
-      if (reserveSearch) {
-        try {
-          const budget = await reserveSearch();
-          if (!budget?.allowed) { errors.push("search_request_budget_exhausted"); return; }
-        } catch {
-          errors.push("search_request_budget_unavailable");
-          return;
-        }
-      }
-      const batch: CandidateSource[] = [];
+  // One request per approved search (Tavily has no result pages). Yield result
+  // URLs immediately so verification shares the same deadline.
+  for (const query of [...new Set<string>(queries.slice(0, 16))]) {
+    if (now() >= deadline) { errors.push("discovery_time_budget_reached"); return; }
+    if (reserveSearch) {
       try {
-        const url = new URL("https://api.search.brave.com/res/v1/web/search");
-        url.search = new URLSearchParams({ q: query, count: "20", offset: String(offset) }).toString();
-        const result = JSON.parse(await timedFetchText(url.href, { Accept: "application/json", "X-Subscription-Token": key }, deadline, fetcher, now));
-        const items = Array.isArray(result.web?.results) ? result.web.results : [];
-        for (const item of items) {
-          const candidate = canonicalUrl(item?.url);
-          if (!candidate || visited.has(candidate) || visited.size >= MAX_SEARCH_PAGES) continue;
-          visited.add(candidate);
-          batch.push({ url: candidate, kind: "jsonld" });
-        }
-        if (items.length < 20 || result.query?.more_results_available === false) {
-          activeQueries.splice(activeQueries.indexOf(query), 1);
-        }
+        const budget = await reserveSearch();
+        if (!budget?.allowed) { errors.push("search_request_budget_exhausted"); return; }
       } catch {
-        if (now() >= deadline) { errors.push("discovery_time_budget_reached"); return; }
-        errors.push("search_provider_request_failed");
-        activeQueries.splice(activeQueries.indexOf(query), 1);
+        errors.push("search_request_budget_unavailable");
+        return;
       }
-      if (batch.length) yield batch;
-      if (visited.size >= MAX_SEARCH_PAGES) { errors.push("search_candidate_limit_reached"); return; }
     }
+    const batch: CandidateSource[] = [];
+    try {
+      const items = await timedFetchText(query, {}, deadline,
+        ((q: string, _headers: unknown, { timeoutMs }: { timeoutMs: number }) => searcher(q, key, timeoutMs)) as any, now) as unknown as unknown[];
+      for (const item of Array.isArray(items) ? items : []) {
+        const candidate = canonicalUrl(item);
+        if (!candidate || visited.has(candidate) || visited.size >= MAX_SEARCH_PAGES) continue;
+        visited.add(candidate);
+        batch.push({ url: candidate, kind: "jsonld" });
+      }
+    } catch {
+      if (now() >= deadline) { errors.push("discovery_time_budget_reached"); return; }
+      errors.push("search_provider_request_failed");
+    }
+    if (batch.length) yield batch;
+    if (visited.size >= MAX_SEARCH_PAGES) { errors.push("search_candidate_limit_reached"); return; }
   }
 }
 
@@ -307,7 +312,7 @@ export async function handleDiscovery(request: Request): Promise<Response> {
     // Saving valid opportunities is independent from material availability.
     if (!master?.content?.trim()) errors.push("master_cv_content_unavailable");
 
-    const reserveSearch = Deno.env.get("BRAVE_SEARCH_API_KEY") ? async () => {
+    const reserveSearch = Deno.env.get("TAVILY_API_KEY") ? async () => {
       const budget = await reserveDiscoverySearchRequest(admin, userId, workDeadline);
       if (budget.allowed) counts.search_requests_reserved++;
       counts.search_requests_month_to_date = budget.requests_used;
@@ -332,7 +337,7 @@ export async function handleDiscovery(request: Request): Promise<Response> {
     }
     const sources = importMode ? [importedSources] : candidateSources(config, errors, {
       deadline: workDeadline,
-      searchKey: Deno.env.get("BRAVE_SEARCH_API_KEY"),
+      searchKey: Deno.env.get("TAVILY_API_KEY"),
       retryUrls,
       reserveSearch,
     });

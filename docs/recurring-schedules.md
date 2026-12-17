@@ -30,7 +30,7 @@ Backend `approved_search_sources` accepts entries such as:
 
 Supported input formats are Schema.org `JobPosting` JSON-LD, HTML microdata, `jobposting_json` feeds, and official Greenhouse and Lever posting feeds. Configure a `greenhouse_jobs` source with `https://boards-api.greenhouse.io/v1/boards/BOARD/jobs?content=true`, or a `lever_jobs` source with `https://api.lever.co/v0/postings/BOARD?mode=json`. Each feed also needs its publisher's `organization` name. A Greenhouse feed with a branded application URL can set `posting_host` to its verified employer hostname. The adapter checks the posting's board and ID before accepting its URL. These public feeds require no search API key.
 
-Pages without reliable structured posting data are not guessed into opportunities. Arbitrary lab/professor prose is not currently extracted. `search_queries` can contain approved search strings; optional broad web search uses a backend-only `BRAVE_SEARCH_API_KEY`. No private candidate data is sent to that search service.
+Pages without reliable structured posting data are not guessed into opportunities. Lab and company pages written as plain text are handled by the separate `email-postings` workflow. `search_queries` can contain approved search strings; optional broad web search uses Tavily with a backend-only `TAVILY_API_KEY` (Supabase Edge Function secret; free plan, 1,000 searches a month). No private candidate data is sent to that search service.
 
 Owners can also paste up to 30 direct posting links into **Opportunity History → Import posting links**. Preview verifies links without saving. Import accepts supported public posting hosts and owner-approved hosts and uses the same verification, scoring and artifact preparation as discovery. Link imports have their own run marker and do not count toward the recurring worker's daily discovery quota.
 
@@ -96,4 +96,4 @@ Security advisors show intentional private-schema RLS without public policies, t
 
 Run local checks with `npm ci --ignore-scripts`, `npm test`, `npm run test:sql`, and `deno task check:schedules`.
 
-References: [Supabase function authentication](https://supabase.com/docs/guides/functions/auth), [function scheduling](https://supabase.com/docs/guides/functions/schedule-functions), [Gmail message listing](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list), and [Brave search API](https://api-dashboard.search.brave.com/app/documentation/web-search/get-started).
+References: [Supabase function authentication](https://supabase.com/docs/guides/functions/auth), [function scheduling](https://supabase.com/docs/guides/functions/schedule-functions), [Gmail message listing](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list), and [Tavily search API](https://docs.tavily.com/documentation/api-reference/endpoint/search).

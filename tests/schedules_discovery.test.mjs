@@ -132,27 +132,26 @@ test('unexpected candidate failure is rejected independently and the next postin
 
 test('search shares a fixed deadline and bounds each request to remaining time', async () => {
   let now=0; const calls=[]; const errors=[];
-  const config={search_queries:['first query','second query']};
+  const config={search_queries:['first query','second query','third query']};
   const sources=[];
   for await (const batch of boundaries.candidateSources(config,errors,{
     deadline:15000, searchKey:'test-key', now:()=>now,
-    fetcher:async (url,_headers,{timeoutMs})=>{
-      calls.push({url,timeoutMs}); now+=timeoutMs;
-      return JSON.stringify({web:{results:Array.from({length:20},(_,i)=>({url:`https://jobs.example.org/${calls.length}/${i}`}))}});
+    searcher:async (query,key,timeoutMs)=>{
+      calls.push({query,key,timeoutMs}); now+=timeoutMs;
+      return Array.from({length:20},(_,i)=>`https://jobs.example.org/${calls.length}/${i}`);
     },
   })) sources.push(...batch);
   assert.deepEqual(calls.map(call=>call.timeoutMs),[10000,5000]);
   assert.equal(sources.length,40);
   assert.deepEqual(errors,['discovery_time_budget_reached']);
-  assert.deepEqual(calls.map(call=>[new URL(call.url).searchParams.get('q'),new URL(call.url).searchParams.get('offset')]),
-    [['first query','0'],['second query','0']]);
+  assert.deepEqual(calls.map(call=>[call.query,call.key]),[['first query','test-key'],['second query','test-key']]);
 });
 
 test('expired search budget issues no network requests and preserves approved sources', async () => {
   const errors=[]; let calls=0;
   const sources=[];
   for await (const batch of boundaries.candidateSources({approved_search_sources:[null,{source_url:source}],search_queries:['query']},errors,{
-    deadline:100, now:()=>100, searchKey:'test-key', fetcher:async()=>{calls++;throw new Error('must not fetch');},
+    deadline:100, now:()=>100, searchKey:'test-key', searcher:async()=>{calls++;throw new Error('must not search');},
   })) sources.push(...batch);
   assert.equal(calls,0);
   assert.deepEqual(sources,[{url:source,kind:'jsonld'}]);
@@ -165,7 +164,7 @@ test('monthly search request cap is checked before the provider call', async () 
   for await (const batch of boundaries.candidateSources({search_queries:['query']},errors,{
     deadline:Date.now()+10000, searchKey:'test-key',
     reserveSearch:async()=>{ reservations++; return {allowed:false,request_limit:1000,requests_used:1000,requests_remaining:0}; },
-    fetcher:async()=>{ calls++; throw new Error('must not fetch'); },
+    searcher:async()=>{ calls++; throw new Error('must not search'); },
   })) sources.push(...batch);
   assert.equal(reservations,1);
   assert.equal(calls,0);
