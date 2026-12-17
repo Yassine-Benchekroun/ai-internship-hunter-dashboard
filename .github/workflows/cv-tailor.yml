@@ -8,7 +8,7 @@ name: CV tailor
 #
 # Models: the member picks one per CV in CV Studio. The 4B (default) takes
 # about 7 to 9 minutes per CV on this runner, the 14B about 11 to 12. The 4B
-# also redoes a 14B CV when the 14B gives no answer within 30 minutes, fails
+# also redoes a 14B CV when the 14B gives no answer within 40 minutes, fails
 # to load, answers with broken JSON twice or names no entry (see
 # scripts/tailor-cvs.mjs). The 14B is downloaded only when a queued CV asked
 # for it. CV Studio shows which model made each CV and why.
@@ -23,7 +23,7 @@ name: CV tailor
 #   https://huggingface.co/<you>/cv-tailor/resolve/main/cv-tailor-14b-q4_k_m.gguf
 #   (+ secret HF_TOKEN if the Hugging Face repo is private). They replace the tags.
 # - variables CV_14B_TIMEOUT_MIN / CV_4B_TIMEOUT_MIN (optional): minutes each
-#   model gets per CV. Defaults 30 and 15
+#   model gets per CV. Defaults 40 and 25
 # Logs are public: the script prints only counts and error codes.
 
 on:
@@ -41,7 +41,7 @@ concurrency:
 jobs:
   tailor:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 120
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -49,9 +49,9 @@ jobs:
       CV_FALLBACK_MODEL: ${{ vars.CV_FALLBACK_MODEL || 'qwen3:4b-instruct-2507-q4_K_M' }}
       CV_MODEL_GGUF_URL: ${{ vars.CV_MODEL_GGUF_URL }}
       CV_FALLBACK_GGUF_URL: ${{ vars.CV_FALLBACK_GGUF_URL }}
-      CV_14B_TIMEOUT_MIN: ${{ vars.CV_14B_TIMEOUT_MIN || '30' }}
-      CV_4B_TIMEOUT_MIN: ${{ vars.CV_4B_TIMEOUT_MIN || '15' }}
-      CV_RUN_BUDGET_MIN: '60'
+      CV_14B_TIMEOUT_MIN: ${{ vars.CV_14B_TIMEOUT_MIN || '40' }}
+      CV_4B_TIMEOUT_MIN: ${{ vars.CV_4B_TIMEOUT_MIN || '25' }}
+      CV_RUN_BUDGET_MIN: '80'
       OLLAMA_MODELS: /home/runner/.ollama/models
       OLLAMA_MAX_LOADED_MODELS: '1'
     steps:

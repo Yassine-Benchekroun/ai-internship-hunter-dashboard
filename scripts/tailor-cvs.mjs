@@ -27,10 +27,11 @@ const BIG = env.CV_MODEL || 'qwen3:14b';
 const SMALL = env.CV_FALLBACK_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
 const minutes = (v, d, lo, hi) => Math.min(Math.max(Number(v || d), lo), hi) * 60 * 1000;
 // Time limits per CV. On the CPU runner a CV takes about 7 to 9 minutes with
-// the 4B and 11 to 12 with the 14B, so both limits leave room.
-const BIG_TIMEOUT_MS = minutes(env.CV_14B_TIMEOUT_MIN, 30, 1, 120);
-const SMALL_TIMEOUT_MS = minutes(env.CV_4B_TIMEOUT_MIN, 15, 1, 60);
-const RUN_BUDGET_MS = minutes(env.CV_RUN_BUDGET_MIN, 60, 5, 300);
+// the 4B and 11 to 13 with the 14B; the limits leave room for one retry
+// after a looping answer.
+const BIG_TIMEOUT_MS = minutes(env.CV_14B_TIMEOUT_MIN, 40, 1, 120);
+const SMALL_TIMEOUT_MS = minutes(env.CV_4B_TIMEOUT_MIN, 25, 1, 60);
+const RUN_BUDGET_MS = minutes(env.CV_RUN_BUDGET_MIN, 80, 5, 300);
 // Time one CV needs after the model answered (compiles, upload).
 const FINISH_MS = 4 * 60 * 1000;
 const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
@@ -61,7 +62,9 @@ export function thinkOption(model) {
 // model_not_found (404), model_load_failed (Ollama answered with an error,
 // e.g. out of memory), model_unavailable (Ollama not reachable),
 // model_cut_off (hit the token limit twice), model_bad_json.
-export const MAX_ANSWER_TOKENS = 3000;
+// Real answers take 650 to 1,200 tokens; a cap of 2,000 stops a looping
+// answer early enough for the retry to fit in the model's time limit.
+export const MAX_ANSWER_TOKENS = 2000;
 
 // POST to Ollama without fetch's built-in timeouts. Node's fetch gives up
 // after 5 minutes without response headers, and Ollama sends none until a
@@ -152,7 +155,7 @@ export function usablePlan(form, plan) {
 // Chooses which model answers, from the size the member picked for the CV:
 //  - '4b': the 4B answers; if it cannot, the CV fails and can be queued again.
 //  - '14b': the 14B answers. The 4B takes over when the 14B gives no answer
-//    within its time limit (30 min) or is missing or fails to load (both for
+//    within its time limit (40 min) or is missing or fails to load (both for
 //    the rest of the run), or when its answer was broken JSON or cut off
 //    twice, or named no entry (that CV only).
 // Each answer says which model gave it and, for a 14B CV made by the 4B, why.
