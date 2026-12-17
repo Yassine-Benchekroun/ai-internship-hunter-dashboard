@@ -1,6 +1,7 @@
 // Deterministic evidence extraction. Web pages never provide worker instructions.
 import { normalizeName, portfolioText } from '../sync-profile/core.mjs';
 import { parseHTML } from 'linkedom/worker';
+import { findApplicationContact } from './contact.mjs';
 
 const text = (value, max = 12000) => typeof value === 'string' ? portfolioText(value).replace(/# END SECTION/g, '').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 const list = value => Array.isArray(value) ? value : value == null ? [] : [value];
@@ -87,8 +88,9 @@ export function verifyJob(job, sourceUrl, settings, now = new Date()) {
   if (deadline && new Date(`${deadline}T23:59:59Z`) < now) return { rejected: 'expired' };
   const requirements = [job.skills, job.qualifications, job.educationRequirements, job.experienceRequirements].flatMap(list)
     .filter(v => v !== null && v !== undefined).map(v => text(typeof v === 'object' ? v.name ?? v.description : v)).filter(Boolean);
-  const contact = job.applicationContact;
-  const recipient = contact?.['@type'] === 'ContactPoint' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email ?? '') ? contact.email : null;
+  // Raw description keeps mailto links and line breaks that text() flattens.
+  const rawDescription = typeof job.description === 'string' ? job.description.replace(/<a\b[^>]*href=["']mailto:([^"'?]+)[^>]*>/gi, ' $1 ') : '';
+  const contact = findApplicationContact({ applicationContact: job.applicationContact, description: portfolioText(rawDescription).slice(0, 60000), sourceUrl: source });
   const amount = job.baseSalary?.value;
   const funding = job.baseSalary?.currency && (typeof amount === 'number' || typeof amount?.value === 'number') ? `${typeof amount === 'number' ? amount : amount.value} ${job.baseSalary.currency}${amount?.unitText ? ` / ${text(amount.unitText, 40)}` : ''}` : 'Not listed';
   return { opportunity: {
@@ -98,7 +100,8 @@ export function verifyJob(job, sourceUrl, settings, now = new Date()) {
     deadline, funding, professor_researcher: null, research_area: text(job.occupationalCategory, 300) || 'Not listed', requirements,
     external_id: text(job.identifier && typeof job.identifier === 'object' ? job.identifier.value : job.identifier, 200) || null,
     domain_relevant: true, domain_relevance_reason: 'AI/ML/software research internship evidenced by the source posting.',
-    verified_recipient: recipient, recipient_source_url: recipient ? source : null,
+    contact: contact.contact, verified_recipient: contact.verified_recipient, recipient_source_url: contact.recipient_source_url,
+    recipient_evidence: contact.recipient_evidence, application_channel: contact.application_channel, application_url: contact.application_url,
   } };
 }
 const vocabulary = ['Python','C++','Java','JavaScript','TypeScript','SQL','MATLAB','R','PyTorch','TensorFlow','scikit-learn','sklearn','OpenCV','Pandas','NumPy','Docker','Git','Machine Learning','Deep Learning','Computer Vision','NLP','Robotics','Data Science'];
