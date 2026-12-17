@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan } from '../scripts/tailor-cvs.mjs';
+import { processJob, attachmentName, thinkOption, askModel, JobError, shrinkStep, pagesFrom, createRouter, fitToPage, usablePlan, ollamaFetch } from '../scripts/tailor-cvs.mjs';
+import http from 'node:http';
 
 const cv = globalThis.AIH_cvCore;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -205,4 +206,24 @@ test('page count from pdfinfo, the TeX log or the PDF', () => {
   assert.equal(pagesFrom({ pdfinfo: 'Title: x\nPages:          2\n' }), 2);
   assert.equal(pagesFrom({ log: 'Output written on cv.xdv (1 page, 2000 bytes).' }), 1);
   assert.equal(pagesFrom({ pdf: Buffer.from('<< /Type /Pages /Count 2 >> << /Type /Page >> << /Type/Page >>') }), 2);
+});
+
+test('Ollama calls wait for a late answer and stop only on their own signal', async () => {
+  // A non-streamed answer sends no headers until it is complete.
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => setTimeout(() => res.end(JSON.stringify({ got: JSON.parse(body) })), 300));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}/api/chat`;
+  try {
+    const response = await ollamaFetch(url, { body: JSON.stringify({ a: 1 }) });
+    assert.equal(response.ok, true);
+    assert.deepEqual(await response.json(), { got: { a: 1 } });
+    await assert.rejects(ollamaFetch(url, { body: '{}', signal: AbortSignal.timeout(50) }), (e) => e.name === 'AbortError' || e.name === 'TimeoutError');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
