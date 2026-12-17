@@ -264,7 +264,7 @@
 
   // The model a member picks for new CVs (Tailor, Tailor all, Redo, the
   // Email Outbox and automatic CVs): the 4B is faster, the 14B slower.
-  var MODEL_SIZES = [['4b', '4B model · faster (about 8 min per CV)'], ['14b', '14B model · slower (about 12 min per CV)']];
+  var MODEL_SIZES = [['4b', '4B model · faster (about 8 min per CV)'], ['14b', '14B model · slower (about 13 min per CV)']];
   function modelSize() { return studio.profile && studio.profile.model_size === '14b' ? '14b' : '4b'; }
   async function setModel(size) {
     if (!studio.profile) { toast('Save your master CV first.', true); rerender(); return; }
