@@ -478,7 +478,11 @@
       var emailVersion = versionNumber(opportunity.emailVersion || application?.emailVersion, 1);
       var hasEmailArtifact = Boolean(emailBody || application?.subject || application?.body || emailVersion > 1);
       if (hasEmailArtifact) {
-        var emailRecipient = application?.recipient || opportunity.contact || null;
+        // Only a real address becomes a recipient; the contact field may hold a
+        // label such as "Apply via online form".
+        var emailRecipient = [application?.recipient, opportunity.contact].find(function (value) {
+          return typeof value === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value.trim());
+        }) || null;
         var emailSubject = application?.subject || ('Application — ' + opportunity.position);
         await syncVersionedArtifact('email_drafts', opportunity.id, {
           user_id: bridgeUser.id,

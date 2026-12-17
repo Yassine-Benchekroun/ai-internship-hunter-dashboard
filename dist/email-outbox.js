@@ -53,7 +53,7 @@
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
-        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
+        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position,contact,source_url)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
         client.storage.from(BUCKET).list(outbox.userId, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } })
       ]);
       var failed = results.find(function (r) { return r.error; });
@@ -159,13 +159,32 @@
     });
   }
 
+  // Postings that publish no application address are applied to through the
+  // employer's online form. Mirrors applicationFormUrl in discover-opportunities/contact.mjs.
+  function applicationFormUrl(sourceUrl) {
+    var url;
+    try { url = new URL(sourceUrl); } catch (e) { return null; }
+    if (url.protocol !== 'https:') return null;
+    var path = url.pathname.replace(/\/$/, '');
+    if (/^jobs(?:\.eu)?\.lever\.co$/i.test(url.hostname) && !/\/apply$/i.test(path)) return url.origin + path + '/apply';
+    if (url.hostname === 'jobs.ashbyhq.com' && !/\/application$/i.test(path)) return url.origin + path + '/application';
+    return url.href;
+  }
+
+  function recipientCell(d) {
+    if (d.recipient) return h(d.recipient);
+    var opp = d.opportunity_records || {};
+    var form = applicationFormUrl(opp.source_url);
+    return form ? '<a href="' + h(form) + '" target="_blank" rel="noopener noreferrer">Apply via online form</a>' : 'Missing';
+  }
+
   function draftsHTML() {
     if (!outbox.drafts.length) return '<div class="panel"><div class="panel-title">AI drafts</div><div class="empty-state">No drafts yet. Discovery prepares one per opportunity.</div></div>';
     var scheduledDrafts = new Set(outbox.emails.filter(function (e) { return e.status !== 'cancelled'; }).map(function (e) { return e.email_draft_id; }));
     return '<div class="panel table-panel"><div class="panel-head"><div><div class="panel-title">AI drafts ready to review</div><div class="panel-kicker">Open a draft, edit it, choose a sender and time. Nothing is sent until you schedule it.</div></div></div><div class="table-wrap"><table><thead><tr><th>Organization</th><th>Position</th><th>Recipient</th><th>Subject</th><th></th></tr></thead><tbody>' +
       outbox.drafts.map(function (d) {
         var opp = d.opportunity_records || {};
-        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + h(d.recipient || 'Missing') + '</td><td>' + h(d.subject || '') + '</td><td>' +
+        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + recipientCell(d) + '</td><td>' + h(d.subject || '') + '</td><td>' +
           (scheduledDrafts.has(d.id) ? '<span class="pill">Scheduled</span>' : '<button class="btn small primary" onclick="AIH_outbox.compose({draftId:\'' + h(d.id) + '\'})">Review &amp; schedule</button>') + '</td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
@@ -229,7 +248,8 @@
     modal(existing ? 'Edit scheduled email' : 'Schedule an email', 'Review every word. It is sent exactly as written, at the time you choose.',
       '<div class="form-grid">' +
       '<div class="field"><label for="outbox-from">From</label><select class="input" id="outbox-from">' + senderOptions + '</select></div>' +
-      '<div class="field"><label for="outbox-to">To</label><input class="input" id="outbox-to" type="email" value="' + h(v.recipient) + '" placeholder="professor@university.edu"/></div>' +
+      '<div class="field"><label for="outbox-to">To</label><input class="input" id="outbox-to" type="email" value="' + h(v.recipient) + '" placeholder="professor@university.edu"/>' +
+      (draft && !v.recipient ? '<div class="table-secondary">This posting lists no application email. ' + recipientCell(draft) + ' instead, or enter an address the employer published.</div>' : '') + '</div>' +
       '<div class="field"><label for="outbox-when">Send at (your local time)</label><input class="input" id="outbox-when" type="datetime-local" value="' + h(v.send_at ? localInputValue(v.send_at) : defaultSendTime()) + '"/></div>' +
       '<div class="field"><label for="outbox-file">CV attachment (PDF)</label><select class="input" id="outbox-file">' + fileOptions + '</select><input id="outbox-upload" type="file" accept="application/pdf" style="margin-top:6px"/></div>' +
       '<div class="field"><label for="outbox-letter">Cover letter (PDF, optional)</label><select class="input" id="outbox-letter">' + letterOptions + '</select><input id="outbox-letter-upload" type="file" accept="application/pdf" style="margin-top:6px"/></div>' +
