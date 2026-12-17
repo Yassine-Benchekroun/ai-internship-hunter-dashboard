@@ -144,8 +144,11 @@ test('the sender attaches the CV and the cover letter', async () => {
       attachment_path: 'u/cv.pdf', attachment_name: 'CV.pdf', cover_letter_path: 'u/letter.pdf', cover_letter_name: 'Cover_Letter.pdf' },
     { transportFor: () => ({ sendMail: async (m) => { sent.push(m); return { messageId: 'm1' }; } }), download: async (p) => { downloads.push(p); return Buffer.from('%PDF'); } });
   assert.equal(result.ok, true);
-  assert.deepEqual(sent[0].attachments.map((a) => a.filename), ['CV.pdf', 'Cover_Letter.pdf']);
+  const raw = sent[0].raw.toString();
+  assert.match(raw, /filename=CV\.pdf/);
+  assert.match(raw, /filename=Cover_Letter\.pdf/);
   assert.deepEqual(downloads, ['u/cv.pdf', 'u/letter.pdf']);
+  assert.deepEqual(result.files.map((f) => [f.kind, f.file_name]), [['cv', 'CV.pdf'], ['cover_letter', 'Cover_Letter.pdf'], ['email', 'Sent email.eml']]);
   delete process.env.SENDER_1_APP_PASSWORD;
   delete process.env.SENDER_1_ADDRESS;
 });

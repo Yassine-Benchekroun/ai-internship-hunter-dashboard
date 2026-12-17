@@ -395,6 +395,7 @@
       ? state.cloudApplicationDeleteQueue.filter(isUuid)
       : [];
     if (pendingDeletes.length) {
+      if (window.AIH_appFiles) await window.AIH_appFiles.removeFor(pendingDeletes).catch(function () {});
       var deleteResult = await bridgeClient.from('application_records')
         .delete().eq('user_id', bridgeUser.id).in('id', pendingDeletes);
       if (deleteResult.error) throw deleteResult.error;
@@ -827,6 +828,7 @@
       ? state.cloudApplicationDeleteQueue.filter(isUuid)
       : [];
     if (pendingDeletes.length) {
+      if (window.AIH_appFiles) await window.AIH_appFiles.removeFor(pendingDeletes).catch(function () {});
       var deleteResult = await bridgeClient.from('application_records')
         .delete().eq('user_id', bridgeUser.id).in('id', pendingDeletes);
       if (deleteResult.error) throw deleteResult.error;
@@ -849,6 +851,7 @@
     state.applications = (result.data || []).map(function (row) {
       return rowToApplication(row, opportunitiesById);
     }).concat(demoApplications);
+    if (window.AIH_appFiles) window.AIH_appFiles.refresh();
   }
 
   async function loadNormalizedArtifacts() {

@@ -61,7 +61,7 @@
       outbox.senders = results[0].data || [];
       outbox.emails = results[1].data || [];
       outbox.drafts = results[2].data || [];
-      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.name !== '.emptyFolderPlaceholder' && !/-(?:tailored-cv|cover-letter)\.pdf$/.test(f.name); });
+      outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.id && f.name !== '.emptyFolderPlaceholder' && !/-(?:tailored-cv|cover-letter)\.pdf$/.test(f.name); });
       outbox.loaded = true;
     } catch (error) {
       outbox.error = 'Could not load the outbox. Check that the Supabase project is active and the outbox migration is applied.';

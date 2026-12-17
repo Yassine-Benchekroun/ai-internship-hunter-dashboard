@@ -65,7 +65,7 @@ npm run fill-forms -- --browser chrome
 For each posting the terminal shows what was filled and what is left. After
 reviewing in the browser, type:
 
-- `s` when you pressed Submit: the posting is marked **sent** in the dashboard.
+- `s` when you pressed Submit: the posting is marked **sent**, and the application is saved in **Application History** with a copy of the CV and cover letter it attached and a screenshot of the page after Submit.
 - `f` to fill again (after moving to the next step, or signing in).
 - `n` to go to the next posting without marking anything.
 - `q` to stop.

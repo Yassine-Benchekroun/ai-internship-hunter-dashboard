@@ -58,3 +58,14 @@ the canonical Step 2 owner-scoped policy, RLS, grants, and all run rows were
 preserved. The dashboard now reads owner-scoped latest run summaries from the
 profile sync, opportunity ingestion, and application monitor histories while
 rendering only safe dates, statuses, bounded counts, and error counts.
+
+## Application file history — 2026-12-17
+
+`20261217220000_application_file_history.sql` adds `application_files`
+(owner-read RLS, owner may attach and delete, service role inserts),
+`application_records.channel`, `scheduled_email_id` and `sender_address`.
+`automation_finish_email` gains `p_files jsonb` (old 4-argument version
+dropped) and now also marks the posting as sent. New service-role RPC
+`automation_record_form_application` records online form submissions. The
+`application-files` bucket also accepts `.eml`, PNG/JPEG, text and Word files,
+up to 10 MB. See `docs/application-history.md`.
