@@ -85,6 +85,8 @@ h3 { font-weight: 500; letter-spacing: 0; }
   -webkit-backdrop-filter: blur(20px);
 }
 .brand-mark {
+  width: 36px;
+  height: 36px;
   background: rgba(160, 140, 255, .1);
   border: 1px solid rgba(160, 140, 255, .35);
   color: var(--accent);
@@ -258,3 +260,4 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: var(-
 
 /* Cormorant's default numerals are old-style; numbers read better as lining figures. */
 .stat-value, .score-number, .phase2-overview-profile-stats strong, .range-value { font-variant-numeric: lining-nums tabular-nums; }
+.brand-mark svg { width: 28px; height: 28px; }
