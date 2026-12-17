@@ -32,6 +32,7 @@ import { readFile, writeFile, mkdir, access } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, platform } from 'node:process';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { blockedHost, detectAts, formUrl, draftProfile } from './form-filler/fields.mjs';
 
@@ -85,7 +86,14 @@ function supabase() {
     await writeFile(dest, Buffer.from(await r.arrayBuffer()));
     return dest;
   };
-  return { rest, download };
+  const upload = async (objectPath, content, contentType) => {
+    const encoded = objectPath.split('/').map(encodeURIComponent).join('/');
+    const r = await fetch(`${base}/storage/v1/object/application-files/${encoded}`, {
+      method: 'POST', headers: { ...headers, 'Content-Type': contentType, 'x-upsert': 'true' }, body: content
+    });
+    if (!r.ok) throw new Error(`storage_${r.status}`);
+  };
+  return { rest, download, upload };
 }
 
 const exists = p => access(p).then(() => true, () => false);
@@ -116,7 +124,7 @@ async function loadProfile() {
 async function postings(db, args) {
   if (args.url) return [{ id: null, organization: '', position: '', source_url: args.url }];
   if (!db) throw new Error('missing_supabase_configuration (add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to .env)');
-  const select = 'select=id,organization,position,source_url,match_score';
+  const select = 'select=id,user_id,organization,position,source_url,match_score';
   if (args.id) return db.rest(`opportunity_records?${select}&id=eq.${encodeURIComponent(args.id)}`);
   return db.rest(`opportunity_records?${select}&contact=eq.${encodeURIComponent(FORM_CONTACT)}&application_status=in.(not_sent,ready)&active=not.is.false&order=match_score.desc.nullslast&limit=${args.limit}`);
 }
@@ -133,6 +141,41 @@ async function filesFor(db, posting, args, profile) {
   }
   if (!files.cv && profile.default_cv_path) files.cv = path.resolve(profile.default_cv_path);
   return files;
+}
+
+const CONTENT_TYPES = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+
+// The files you submitted, as history entries: [{ kind, file_name, content, content_type }].
+// The screenshot shows the page right after you pressed Submit.
+export async function submittedFiles(files, screenshot, read = readFile) {
+  const out = [];
+  for (const kind of ['cv', 'cover_letter']) {
+    if (!files[kind]) continue;
+    const ext = path.extname(files[kind]).toLowerCase();
+    if (!CONTENT_TYPES[ext]) continue;
+    try { out.push({ kind, file_name: safeName(path.basename(files[kind])), content: await read(files[kind]), content_type: CONTENT_TYPES[ext] }); } catch { /* file moved: nothing to copy */ }
+  }
+  if (screenshot?.length) out.push({ kind: 'form_screenshot', file_name: 'Page after Submit.png', content: screenshot, content_type: 'image/png' });
+  return out;
+}
+
+// Copies the submitted files into the Application History and records the
+// application (which also marks the posting as sent).
+export async function recordSubmission(db, posting, url, entries) {
+  const folder = `${posting.user_id}/applications/form-${randomUUID()}`;
+  const stored = [];
+  for (const entry of entries) {
+    const storagePath = `${folder}/${entry.file_name}`;
+    try {
+      await db.upload(storagePath, entry.content, entry.content_type);
+      stored.push({ kind: entry.kind, file_name: entry.file_name, storage_path: storagePath, content_type: entry.content_type,
+        size_bytes: entry.content.length, sha256: createHash('sha256').update(entry.content).digest('hex') });
+    } catch { /* recorded without this copy */ }
+  }
+  const result = await db.rest('rpc/automation_record_form_application', {
+    method: 'POST', body: JSON.stringify({ p_opportunity_id: posting.id, p_form_url: url, p_files: stored })
+  });
+  return { stored: stored.length, wanted: entries.length, applicationId: result?.application_id ?? null };
 }
 
 async function launch(browserName) {
@@ -215,9 +258,16 @@ async function main() {
       }
       if (answer === 's') {
         summary.submitted++;
-        if (db && posting.id) {
-          await db.rest(`opportunity_records?id=eq.${posting.id}`, { method: 'PATCH', body: JSON.stringify({ application_status: 'sent', sent: true, sent_date: new Date().toISOString().slice(0, 10) }) })
-            .then(() => console.log('  Marked as sent in your dashboard.'), error => console.log(`  Could not mark it as sent (${error.message}).`));
+        if (db && posting.id && posting.user_id) {
+          const screenshot = await page.screenshot({ fullPage: true, type: 'png' }).catch(() => null);
+          const entries = await submittedFiles(files, screenshot && screenshot.length <= 9 * 1024 * 1024 ? screenshot : null);
+          await recordSubmission(db, posting, url, entries)
+            .then(r => console.log(`  Saved to Application History with ${r.stored} file${r.stored === 1 ? '' : 's'}${r.stored < r.wanted ? ` (${r.wanted - r.stored} could not be copied)` : ''}; posting marked as sent.`),
+              async error => {
+                console.log(`  Could not save it to Application History (${error.message}).`);
+                await db.rest(`opportunity_records?id=eq.${posting.id}`, { method: 'PATCH', body: JSON.stringify({ application_status: 'sent', sent: true, sent_date: new Date().toISOString().slice(0, 10) }) })
+                  .then(() => console.log('  Marked as sent in your dashboard.'), e => console.log(`  Could not mark it as sent (${e.message}).`));
+              });
         }
       } else summary.skipped++;
       if (answer === 'q') break;

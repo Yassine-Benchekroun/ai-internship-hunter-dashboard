@@ -79,6 +79,8 @@ try {
   console.log('CV Studio model choice (4B/14B), saved size and size-filtered claims passed.');
   await db.exec(await readFile('supabase/tests/cover_letters.sql', 'utf8'));
   console.log('Cover letters: mode, owner guards, own-folder attachments and worker contracts passed.');
+  await db.exec(await readFile('supabase/tests/application_file_history.sql', 'utf8'));
+  console.log('Application history: frozen file copies for emails and online forms, owner reads, foreign paths refused.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;

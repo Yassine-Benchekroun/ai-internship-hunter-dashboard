@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { safeErrorCode, sendOne, senderConfig, supabaseHeaders } from '../scripts/send-due-emails.mjs';
+import { safeErrorCode, sendOne, senderConfig, supabaseHeaders, storeHistoryFiles, safeFileName } from '../scripts/send-due-emails.mjs';
 
 const OWNER = '3a419f7d-36e0-43d5-aa39-156b3177b84a';
 
@@ -168,12 +168,38 @@ test('worker sends with the slot password and attaches the CV', async () => {
       transportFor: (address, config) => { assert.equal(config.password, 'test-app-password'); assert.equal(config.host, 'smtp.gmail.com'); return { sendMail: async (m) => { sent.push(m); return { messageId: 'm1' }; } }; },
       download: async () => Buffer.from('%PDF')
     });
-  assert.deepEqual(result, { ok: true, messageId: 'm1' });
-  assert.equal(sent[0].attachments[0].filename, 'CV.pdf');
+  assert.equal(result.ok, true);
+  assert.match(result.messageId, /@/, 'message id comes from the composed message');
+  const raw = sent[0].raw.toString();
+  assert.match(raw, /filename=CV\.pdf|filename="CV\.pdf"/);
+  assert.match(raw, /To: lab@example\.org/);
+  assert.deepEqual(sent[0].envelope, { from: 'apps1@example.org', to: ['lab@example.org'] });
+  assert.deepEqual(result.files.map(f => f.kind), ['cv', 'email']);
+  assert.equal(result.files[1].content.toString(), raw, 'history keeps the exact sent message');
   delete process.env.SENDER_1_APP_PASSWORD;
   delete process.env.SENDER_1_ADDRESS;
   assert.deepEqual(await sendOne({ sender_slot: 2 }, {}), { ok: false, error: 'sender_password_missing' });
   assert.deepEqual(await sendOne({ sender_slot: 3 }, {}), { ok: false, error: 'sender_password_missing' });
+});
+
+test('sent files are copied into the application history folder', async () => {
+  const row = { id: 'e1', user_id: 'u1' };
+  const uploads = [];
+  const files = [
+    { kind: 'cv', file_name: 'CV.pdf', content: Buffer.from('%PDF-cv'), content_type: 'application/pdf' },
+    { kind: 'cover_letter', file_name: 'CV.pdf', content: Buffer.from('%PDF-cl'), content_type: 'application/pdf' },
+    { kind: 'email', file_name: 'Sent email.eml', content: Buffer.from('raw'), content_type: 'message/rfc822' }
+  ];
+  const stored = await storeHistoryFiles(row, files, async (p, content, type) => {
+    if (type === 'message/rfc822') throw new Error('storage down');
+    uploads.push(p);
+  });
+  assert.deepEqual(uploads, ['u1/applications/email-e1/CV.pdf', 'u1/applications/email-e1/CV (2).pdf']);
+  assert.equal(stored.length, 2, 'a failed copy is skipped, not fatal');
+  assert.equal(stored[0].sha256.length, 64);
+  assert.equal(stored[0].size_bytes, 7);
+  assert.equal(safeFileName('../a/b:c.pdf', 'x'), '._a_b_c.pdf');
+  assert.equal(safeFileName('', 'CV.pdf'), 'CV.pdf');
 });
 
 test('worker errors and keys are mapped safely', () => {

@@ -39,7 +39,7 @@ declare
   v_id uuid;
 begin
   if has_function_privilege('authenticated', 'public.automation_claim_due_emails(integer)', 'execute')
-     or has_function_privilege('anon', 'public.automation_finish_email(uuid,boolean,text,text)', 'execute') then
+     or has_function_privilege('anon', 'public.automation_finish_email(uuid,boolean,text,text,jsonb)', 'execute') then
     raise exception 'browser roles can execute outbox worker RPCs';
   end if;
 

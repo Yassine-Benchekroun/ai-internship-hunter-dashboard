@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planField, pickOption, savedAnswer, blockedHost, formUrl, detectAts, looksClosed, looksLikeBotCheck, draftProfile } from '../scripts/form-filler/fields.mjs';
-import { parseArgs } from '../scripts/fill-application-forms.mjs';
+import { parseArgs, submittedFiles, recordSubmission } from '../scripts/fill-application-forms.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const profile = {
@@ -207,4 +207,27 @@ browserTest('stops when a human-verification challenge is on screen, ignores hid
     assert.equal(report.stop, 'bot_check');
     assert.equal(await page.evaluate(() => document.querySelector('[name=name]').value), '', 'nothing typed');
   });
+});
+
+test('a submitted form keeps copies of its files in Application History', async () => {
+  const fakeRead = async p => { if (p.includes('missing')) throw new Error('ENOENT'); return Buffer.from(`content of ${path.basename(p)}`); };
+  const entries = await submittedFiles({ cv: '/tmp/x/My CV.pdf', cover_letter: '/tmp/x/missing.pdf' }, Buffer.from('png'), fakeRead);
+  assert.deepEqual(entries.map(e => [e.kind, e.file_name, e.content_type]), [
+    ['cv', 'My CV.pdf', 'application/pdf'],
+    ['form_screenshot', 'Page after Submit.png', 'image/png']
+  ]);
+  const uploads = [];
+  const calls = [];
+  const db = {
+    upload: async (p, content, type) => { if (type === 'image/png') throw new Error('storage_413'); uploads.push(p); },
+    rest: async (p, init) => { calls.push([p, JSON.parse(init.body)]); return { application_id: 'a1' }; }
+  };
+  const result = await recordSubmission(db, { id: 'o1', user_id: 'u1' }, 'https://jobs.example.org/apply', entries);
+  assert.deepEqual(result, { stored: 1, wanted: 2, applicationId: 'a1' });
+  assert.match(uploads[0], /^u1\/applications\/form-[0-9a-f-]{36}\/My CV\.pdf$/);
+  assert.equal(calls[0][0], 'rpc/automation_record_form_application');
+  assert.equal(calls[0][1].p_opportunity_id, 'o1');
+  assert.equal(calls[0][1].p_form_url, 'https://jobs.example.org/apply');
+  assert.equal(calls[0][1].p_files[0].kind, 'cv');
+  assert.equal(calls[0][1].p_files[0].sha256.length, 64);
 });
