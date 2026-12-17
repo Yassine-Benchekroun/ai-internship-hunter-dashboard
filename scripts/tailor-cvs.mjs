@@ -9,6 +9,7 @@
 // printed, never CV text, job text, model output or LaTeX logs.
 import { mkdtemp, writeFile, readFile, rm, appendFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -59,7 +60,29 @@ export function thinkOption(model) {
 // e.g. out of memory), model_unavailable (Ollama not reachable),
 // model_cut_off (hit the token limit twice), model_bad_json.
 export const MAX_ANSWER_TOKENS = 3000;
-export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 1000, fetchImpl = fetch, now = Date.now } = {}) {
+
+// POST to Ollama without fetch's built-in timeouts. Node's fetch gives up
+// after 5 minutes without response headers, and Ollama sends none until a
+// non-streamed answer is complete, so a slow CPU answer failed as
+// model_unavailable. Only the caller's signal ends the request here.
+export function ollamaFetch(url, { method = 'POST', headers = {}, body = '', signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, signal }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', reject);
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: async () => JSON.parse(text) });
+      });
+    });
+    req.setTimeout(0);
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 1000, fetchImpl = ollamaFetch, now = Date.now } = {}) {
   const end = now() + timeoutMs;
   let last = 'model_bad_json';
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -93,7 +116,7 @@ export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 
 
 // Downloads a registry model the first time it is needed (the fallback is
 // only pulled when it is used).
-export async function pullModel(model, { fetchImpl = fetch } = {}) {
+export async function pullModel(model, { fetchImpl = ollamaFetch } = {}) {
   try {
     const response = await fetchImpl(`${OLLAMA}/api/pull`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
