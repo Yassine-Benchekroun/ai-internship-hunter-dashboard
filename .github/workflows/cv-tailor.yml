@@ -3,7 +3,10 @@ name: CV tailor
 # Free on public repositories. Every 15 minutes (offset from the email
 # sender), tailors the CVs queued in CV Studio with an open model running
 # in this runner (Ollama), compiles each PDF with Tectonic, and attaches it
-# to the matching scheduled email. When nothing is queued, the run stops
+# to the matching scheduled email. The same model writes the application
+# email from that CV (checked against it; the attachments sentence is
+# written by the code), which becomes the posting's draft. After the queue,
+# it writes emails for CVs made before this existed. When nothing is queued, the run stops
 # after one cheap database call.
 #
 # Models: the member picks one per CV in CV Studio. The 4B (default) takes
@@ -24,6 +27,10 @@ name: CV tailor
 #   (+ secret HF_TOKEN if the Hugging Face repo is private). They replace the tags.
 # - variable CV_LETTER_TIMEOUT_MIN (optional): minutes for a cover letter
 #   (written when the posting asks for one). Default 15
+# - variable CV_EMAIL_TIMEOUT_MIN (optional): minutes for the application
+#   email the model writes with each CV. Default 10
+# - variable CV_EMAIL_BACKFILL (optional): emails to write per runner for
+#   CVs made before the model wrote emails (0 turns this off). Default 15
 # - variables CV_14B_TIMEOUT_MIN / CV_4B_TIMEOUT_MIN (optional): minutes each
 #   model gets per CV. Defaults 40 and 25
 # - variable CV_MAX_WORKERS (optional): most runners that tailor at once
@@ -59,6 +66,7 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       CV_MAX_WORKERS: ${{ vars.CV_MAX_WORKERS || '8' }}
+      CV_EMAIL_BACKFILL: ${{ vars.CV_EMAIL_BACKFILL || '15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -88,6 +96,8 @@ jobs:
       CV_14B_TIMEOUT_MIN: ${{ vars.CV_14B_TIMEOUT_MIN || '40' }}
       CV_4B_TIMEOUT_MIN: ${{ vars.CV_4B_TIMEOUT_MIN || '25' }}
       CV_LETTER_TIMEOUT_MIN: ${{ vars.CV_LETTER_TIMEOUT_MIN || '15' }}
+      CV_EMAIL_TIMEOUT_MIN: ${{ vars.CV_EMAIL_TIMEOUT_MIN || '10' }}
+      CV_EMAIL_BACKFILL: ${{ vars.CV_EMAIL_BACKFILL || '15' }}
       CV_RUN_BUDGET_MIN: '80'
       CV_JOB_LIMIT: '30'
       OLLAMA_MODELS: /home/runner/.ollama/models
@@ -174,6 +184,7 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      CV_EMAIL_BACKFILL: ${{ vars.CV_EMAIL_BACKFILL || '15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -374,7 +374,7 @@ export async function handleDiscovery(request: Request): Promise<Response> {
         const identity = postingIdentity(opportunity);
         if (seen.has(identity)) { counts.duplicate_count++; continue; }
         seen.add(identity);
-        const score = scoreOpportunity(opportunity, facts);
+        const score = scoreOpportunity(opportunity, facts, master?.content ?? "");
         const record = { ...opportunity, ...score, source_is_single_posting: Boolean(importMode || source.organization || jobs.length === 1) };
         counts.valid_opportunities++;
         counts[score.classification === "top" ? "top_matches" : "lower_matches"]++;

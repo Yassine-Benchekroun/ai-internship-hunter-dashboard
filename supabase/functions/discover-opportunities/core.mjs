@@ -107,8 +107,22 @@ export function verifyJob(job, sourceUrl, settings, now = new Date()) {
     recipient_evidence: contact.recipient_evidence, application_channel: contact.application_channel, application_url: contact.application_url,
   } };
 }
-const vocabulary = ['Python','C++','Java','JavaScript','TypeScript','SQL','MATLAB','R','PyTorch','TensorFlow','scikit-learn','sklearn','OpenCV','Pandas','NumPy','Docker','Git','Machine Learning','Deep Learning','Computer Vision','NLP','Robotics','Data Science'];
+// Tools and fields postings ask for. Terms the candidate lacks matter as much
+// as the ones they have: a list of only common tools made almost every AI
+// posting look like a full technical match.
+const vocabulary = ['Python','C++','Java','JavaScript','TypeScript','SQL','MATLAB','R','PyTorch','TensorFlow','Keras','scikit-learn','sklearn','OpenCV','Pandas','NumPy','Docker','Kubernetes','Git','Linux','AWS','Azure','GCP','CUDA','ROS','LLM','Hugging Face','LangChain','FastAPI','PostgreSQL','Tableau','Power BI','Airflow','MLOps','Machine Learning','Deep Learning','Reinforcement Learning','Computer Vision','NLP','Robotics','Data Science'];
+// Patterns for terms whose plain name is too narrow or too loose.
+const TERM_PATTERNS = {
+  'ROS': /(?:^|[^a-z0-9])ROS2?(?:[^a-z0-9]|$)/,
+  'LLM': /\b(?:LLMs?|large language models?)\b/i,
+  'Hugging Face': /\bhugging\s?face\b/i,
+  'Power BI': /\bpower\s?bi\b/i,
+  'GCP': /\b(?:GCP|google cloud)\b/,
+  'AWS': /\bAWS\b/,
+  'R': /(?:^|[\s,(/])R(?=$|[\s,)/])/,
+};
 function mentions(haystack, needle) {
+  if (TERM_PATTERNS[needle]) return TERM_PATTERNS[needle].test(haystack);
   return new RegExp(`(^|[^a-z0-9])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i').test(haystack);
 }
 export const MATCH_THRESHOLD = 70;
@@ -119,8 +133,9 @@ export function classifyOpportunity(score) {
 // Eligibility and access are shown as explanations only: they can't be
 // established from a posting, and scoring them as 0 used to cap every match
 // at 90 and push real matches under the fixed 70 cutoff.
-// The score only reads verified facts; it never turns a missing skill into a
-// claim. Missing evidence on the posting side is scored as neutral, not zero.
+// The score only reads verified facts and the owner's approved Master CV; it
+// never turns a missing skill into a claim. Missing evidence on the posting
+// side is scored as neutral, not zero.
 const TOPICS = ['Machine Learning','Deep Learning','Computer Vision','NLP','Robotics','Data Science'];
 const TOPIC_HINTS = {
   'Machine Learning': /\b(?:machine learning|ml|scikit-learn|supervised learning|unsupervised learning|artificial intelligence|ai)\b/i,
@@ -130,37 +145,105 @@ const TOPIC_HINTS = {
   'Robotics': /\b(?:robotics?|ros|arduino|embedded)\b/i,
   'Data Science': /\b(?:data science|data analysis|pandas|numpy|data cleaning|data scraping|statistics)\b/i,
 };
-export function scoreOpportunity(opportunity, facts) {
+// Tools that are clearly part of a topic.
+const TOPIC_TOOLS = {
+  'Machine Learning': /\b(?:scikit-learn|sklearn|supervised learning|unsupervised learning)\b/i,
+  'Deep Learning': /\b(?:pytorch|tensorflow|keras|neural networks?)\b/i,
+  'Computer Vision': /\b(?:opencv|image processing|object detection|image segmentation)\b/i,
+  'NLP': /\b(?:natural language processing|language models?|llms?)\b/i,
+  'Robotics': /\b(?:ros|ros2)\b/i,
+  'Data Science': /\b(?:pandas|data analysis)\b/i,
+};
+// Other names a CV uses for a requested term.
+const SKILL_ALIASES = {
+  'NLP': /\b(?:nlp|natural language processing)\b/i,
+  'scikit-learn': /\b(?:scikit-learn|sklearn)\b/i,
+  'Data Science': /\b(?:data science|data analysis)\b/i,
+};
+// Degree levels, lowest first. A candidate at a level meets any posting that
+// asks for that level or a lower one (an engineering-cycle student is at
+// master's level, Bac+5, and may apply where a bachelor's student may).
+const DEGREE_LEVELS = [
+  ['bachelor', /\b(?:bachelor|undergraduate|licence|BSc|B\.S\.)/i],
+  ['master', /\b(?:master|graduate student|MSc|M\.S\.|engineering student|ingénieur)/i],
+  ['phd', /\b(?:phd|ph\.d|doctoral)/i],
+];
+const CANDIDATE_LEVELS = {
+  bachelor: /\b(?:bachelor|undergraduate|licence|BSc|B\.S\.)/i,
+  master: /\b(?:master|MSc|M\.S\.|bac\s*\+\s*5|engineering (?:cycle|degree|student|school)|ingénieur|dipl[oô]me d['’]ing[ée]nieur)/i,
+  phd: /\b(?:phd|ph\.d|doctoral|doctorate)/i,
+};
+// Splits an approved Master CV (plain text) into the parts the score reads.
+// Interests and spoken languages are not evidence of skills.
+export function cvEvidence(masterText) {
+  const result = { skills: '', projects: '', education: '' };
+  if (typeof masterText !== 'string' || !masterText.trim()) return result;
+  let section = 'header';
+  for (const raw of masterText.replace(/\\n/g, '\n').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const letters = line.replace(/[^A-Za-zÀ-ÿ]/g, '');
+    if (!line.startsWith('•') && !line.includes(',') && letters.length >= 4 && letters === letters.toUpperCase() && line.length <= 60) {
+      section = /INTEREST|HOBB|INTÉRÊT|INTERET|LANGUES?\b|LANGUAGES?\b|REFERENCE/.test(line) ? 'skip'
+        : /PROJE[CT]/.test(line) || /EXPERIENCE|EXPÉRIENCE/.test(line) ? 'projects'
+        : /EDUCATION|FORMATION/.test(line) ? 'education' : 'skills';
+      continue;
+    }
+    if (section === 'skip') continue;
+    if (section === 'projects') result.projects += `${line}\n`;
+    if (section === 'education' || section === 'header') result.education += `${line}\n`;
+    result.skills += `${line}\n`;
+  }
+  return result;
+}
+export function scoreOpportunity(opportunity, facts, masterText = '') {
   const verified = facts.filter(f => f.verification_status === 'verified');
+  const cvText = cvEvidence(typeof masterText === 'string' ? masterText : '');
   const requirementText = opportunity.requirements.join(' ');
   const fullText = `${opportunity.position} ${opportunity.description} ${requirementText}`;
   const requested = [...new Set(vocabulary.filter(term => mentions(requirementText || fullText, term)).map(normalizeName))];
   const skills = verified.filter(f => ['skill','technology','framework','library'].includes(f.category));
-  const matched = requested.filter(term => skills.some(f => normalizeName(f.name).toLowerCase() === term.toLowerCase()));
+  const inCv = term => (SKILL_ALIASES[term] ? SKILL_ALIASES[term].test(cvText.skills) : mentions(cvText.skills, term));
+  const matched = requested.filter(term => skills.some(f => normalizeName(f.name).toLowerCase() === term.toLowerCase()) || inCv(term));
   const factText = (f) => `${f.name} ${f.description ?? ''}`;
-  const evidenceText = verified.map(factText).join(' \n ');
+  const evidenceText = `${verified.map(factText).join(' \n ')}\n${cvText.skills}`;
   const topics = TOPICS.filter(term => mentions(fullText, term) || (term === 'Machine Learning' && /\b(?:AI|artificial intelligence)\b/i.test(fullText)));
-  const matchedTopics = topics.filter(term => TOPIC_HINTS[term].test(evidenceText));
-  const relevantProjects = verified.filter(f => f.category === 'project'
-    && ([...requested, ...topics].some(term => mentions(factText(f), term)) || topics.some(term => TOPIC_HINTS[term].test(factText(f)))));
-  const degreeTerms = { bachelor: /\b(?:bachelor|undergraduate|licence|BSc|B\.S\.)\b/i, master: /\b(?:master|graduate student|MSc|M\.S\.|engineering student|ingénieur)\b/i, phd: /\b(?:phd|ph\.d|doctoral)\b/i };
-  const education = verified.filter(f => f.category === 'education');
-  const educationText = education.map(factText).join(' ');
-  const degrees = Object.keys(degreeTerms).filter(term => degreeTerms[term].test(fullText));
-  const degreeMatch = degrees.some(term => degreeTerms[term].test(educationText));
+  // A topic counts when a verified fact or the CV's skills name it (or a
+  // tool that is clearly part of it); a related hobby or neighbouring field
+  // (embedded systems for robotics) earns half.
+  const namesTopic = (term, text) => mentions(text, term) || Boolean(SKILL_ALIASES[term]?.test(text)) || Boolean(TOPIC_TOOLS[term]?.test(text));
+  const matchedTopics = topics.filter(term => namesTopic(term, evidenceText));
+  const relatedTopics = topics.filter(term => !matchedTopics.includes(term) && TOPIC_HINTS[term].test(evidenceText));
+  // Projects: which of the job's tools and topics the candidate's projects
+  // (verified project facts and the CV's project/experience entries) show.
+  const projectFacts = verified.filter(f => f.category === 'project');
+  const projectText = `${projectFacts.map(factText).join(' \n ')}\n${cvText.projects}`;
+  const relevantProjects = projectFacts.filter(f => [...requested, ...topics].some(term => mentions(factText(f), term)) || topics.some(term => TOPIC_HINTS[term].test(factText(f))));
+  const jobTerms = [...new Set([...requested, ...topics])];
+  const shownByProjects = jobTerms.filter(term => namesTopic(term, projectText));
+  const hasProjects = Boolean(projectText.trim());
+  const projects = !hasProjects ? 0 : jobTerms.length
+    ? Math.round(20 * shownByProjects.length / Math.max(3, jobTerms.length)) : 6;
+  // Education: the highest level shown by verified education or the CV.
+  const educationText = `${verified.filter(f => f.category === 'education').map(factText).join(' ')}\n${cvText.education}`;
+  const levelIndex = name => DEGREE_LEVELS.findIndex(([level]) => level === name);
+  const candidateLevel = Math.max(-1, ...Object.keys(CANDIDATE_LEVELS).filter(level => CANDIDATE_LEVELS[level].test(educationText)).map(levelIndex));
+  const degrees = DEGREE_LEVELS.filter(([, re]) => re.test(fullText)).map(([level]) => level);
+  const degreeMatch = candidateLevel >= 0 && degrees.some(level => levelIndex(level) <= candidateLevel);
   const breakdown = {
-    technical: requested.length ? Math.round(40 * matched.length / requested.length) : 20,
-    topic: topics.length ? Math.round(25 * matchedTopics.length / topics.length) : 12,
-    projects: Math.min(20, relevantProjects.length * 7),
-    education: degreeMatch ? 15 : (degrees.length || !education.length ? 0 : 8),
+    technical: requested.length ? Math.round(40 * (matched.length / requested.length) ** 1.5) : 16,
+    topic: topics.length ? Math.round(25 * (matchedTopics.length + relatedTopics.length / 4) / topics.length) : 10,
+    projects,
+    education: degrees.length ? (degreeMatch ? 15 : 0) : (candidateLevel >= 0 ? 8 : 0),
     eligibility: 0, access: 0,
   };
   const score = Math.min(100, Object.values(breakdown).reduce((sum, value) => sum + value, 0));
+  const projectNames = relevantProjects.map(f => f.name);
   return { match_score: score, score_breakdown: { ...breakdown, explanation: {
-    technical: { requested, matched }, projects: relevantProjects.map(f => f.name), topic: matchedTopics,
-    education: degreeMatch ? 'Degree wording overlaps; enrollment/graduation requirements require review.' : (degrees.length ? 'Requested degree level not found in verified education' : 'No degree level stated; partial credit for verified education'),
+    technical: { requested, matched }, projects: projectNames, project_terms: shownByProjects, topic: matchedTopics, related_topic: relatedTopics,
+    education: degrees.length ? (degreeMatch ? 'Your degree level meets the level the posting asks for; enrollment and graduation dates still need review.' : 'The posting asks for a degree level above yours') : (candidateLevel >= 0 ? 'No degree level stated; credit for your verified education' : 'No degree level stated'),
     eligibility: 'Not scored; no work authorization inferred', access: 'Not scored; target-country preference is not access evidence',
-  } }, verified_skills: matched, missing_skills: requested.filter(term => !matched.includes(term)), projects: relevantProjects.map(f => f.name),
+  } }, verified_skills: matched, missing_skills: requested.filter(term => !matched.includes(term)), projects: projectNames,
   classification: classifyOpportunity(score) };
 }
 export function prepareMaterials(opportunity, facts, master, identity) {
@@ -169,13 +252,15 @@ export function prepareMaterials(opportunity, facts, master, identity) {
   const highlighted = relevant.map(f => `- ${f.name}${f.description ? `: ${f.description}` : ''}`).join('\n');
   // The approved CV remains verbatim. The preface only emphasizes verified facts.
   const content = `${identity.sender_identity_name ? `${identity.sender_identity_name}\n\n` : ''}Application focus: ${opportunity.position} — ${opportunity.organization}\n\n${highlighted ? `Relevant verified skills and projects\n${highlighted}\n\n` : ''}${master.content}`;
-  const skillLine = opportunity.verified_skills.length ? `My verified background includes ${opportunity.verified_skills.slice(0, 5).join(', ')}. ` : '';
+  const skillLine = opportunity.verified_skills.length ? `My background includes ${opportunity.verified_skills.slice(0, 5).join(', ')}. ` : '';
   const projectLine = opportunity.projects.length ? `Relevant projects include ${opportunity.projects.slice(0, 2).join(' and ')}. ` : '';
   const closing = identity.sender_identity_name || '[Your name — review required]';
   return {
     cv: { content, change_summary: 'Emphasized evidenced skills/projects for this posting; approved Master CV preserved verbatim.' },
     email: { recipient: opportunity.verified_recipient, subject: `Application — ${opportunity.position}`,
-      body: `Dear Hiring Team,\n\nI am interested in the ${opportunity.position} opportunity at ${opportunity.organization}, listed at ${opportunity.source_url}.\n\n${skillLine}${projectLine}I would welcome the opportunity to discuss how my background relates to this work. My CV is prepared for your review.\n\nThank you for your consideration.\n\nBest regards,\n${closing}` },
+      // A first draft. When CV Studio tailors the CV for this posting, the
+      // model rewrites this email from that CV and names the real attachments.
+      body: `Dear Hiring Team,\n\nI am writing to apply for the ${opportunity.position} position at ${opportunity.organization}.\n\n${skillLine}${projectLine}I would welcome the opportunity to discuss how I could contribute to your team. Please find my CV attached.\n\nBest regards,\n${closing}` },
     readiness: 'Needs review',
   };
 }

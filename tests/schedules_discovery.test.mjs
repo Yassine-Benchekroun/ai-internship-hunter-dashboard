@@ -360,3 +360,29 @@ test('scoring: strong verified match reaches the top cutoff; missing posting det
   // No verified facts: nothing is matched.
   assert.ok(scoreOpportunity(base, []).match_score < 70);
 });
+test('scoring reads the approved Master CV: engineering cycle is master level, interests are not skills', async () => {
+  const { cvEvidence } = await import('../supabase/functions/discover-opportunities/core.mjs');
+  const master = [
+    'JANE DOE', 'EDUCATION', '• Engineering Cycle in Artificial Intelligence (Master’s level / Bac+5) 2023 – Present',
+    'KEY PROJECTS', 'Landmark Detection', 'Python, PyTorch, OpenCV, Computer Vision', '• Built a deep learning pipeline.',
+    'TECHNICAL SKILLS', '• AI: PyTorch, Scikit-Learn, Pandas, NumPy, Natural Language Processing, SQL',
+    'INTERESTS', 'Embedded Systems & Robotics',
+  ].join('\n');
+  const parts = cvEvidence(master);
+  assert.match(parts.projects, /Landmark Detection/);
+  assert.doesNotMatch(parts.skills, /Robotics/);
+  const facts = [{ category: 'technology', name: 'Python', verification_status: 'verified' }];
+  const posting = { position: 'Computer Vision Intern', description: 'Master students. Python, PyTorch, OpenCV, NLP.', requirements: [] };
+  const withCv = scoreOpportunity(posting, facts, master);
+  const without = scoreOpportunity(posting, facts);
+  assert.deepEqual(withCv.missing_skills, []);
+  assert.equal(withCv.score_breakdown.education, 15, 'an engineering cycle (Bac+5) meets a master-level posting');
+  assert.ok(withCv.score_breakdown.projects > 0);
+  assert.ok(withCv.match_score >= 70 && withCv.match_score > without.match_score);
+  // A hobby is not a skill: a robotics posting with ROS stays below the cutoff.
+  const robotics = scoreOpportunity({ position: 'Robotics Intern', description: 'PhD students. ROS, Robotics, Reinforcement Learning, C++.', requirements: [] }, facts, master);
+  assert.ok(robotics.missing_skills.includes('Robotics') && robotics.missing_skills.includes('ROS'));
+  assert.equal(robotics.classification, 'lower');
+  // R is a language, not the R in R&D.
+  assert.equal(scoreOpportunity({ position: 'AI Intern', description: 'Join our R&D team.', requirements: [] }, facts, master).score_breakdown.explanation.technical.requested.includes('R'), false);
+});

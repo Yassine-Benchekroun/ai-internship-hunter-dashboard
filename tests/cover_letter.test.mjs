@@ -19,8 +19,9 @@ const opp = (description) => ({ organization: 'Vision Lab', position: 'ML intern
 const job = (description, extra = {}) => ({ id: 'j1', user_id: 'u1', mode: 'tailor', model_size: '4b', master_form: form, opportunity: opp(description), ...extra });
 
 function deps(letterAnswers = [goodLetter]) {
-  const calls = { reserve: 0, upload: [], letters: 0, compiled: [] };
+  const calls = { reserve: 0, upload: [], letters: 0, emails: 0, compiled: [] };
   const ask = async (model, messages, schema) => {
+    if (messages[0].content === cv.EMAIL_PROMPT) { calls.emails++; return goodLetter; }
     if (schema.properties.paragraphs) {
       calls.letters++;
       const next = letterAnswers.length > 1 ? letterAnswers.shift() : letterAnswers[0];
@@ -88,7 +89,7 @@ test('a posting that asks for a cover letter gets one attached next to the CV', 
   const d = deps();
   const result = await processJob(job('Send your CV and a cover letter to the lab.'), d);
   assert.equal(d.calls.letters, 1);
-  assert.equal(d.calls.reserve, 2, 'the letter reserves its own model credit');
+  assert.equal(d.calls.reserve, 3, 'the letter and the email reserve their own model credits');
   assert.equal(d.calls.upload.length, 2);
   assert.match(result.cover_letter_path, /^u1\/[0-9a-f-]{36}-cover-letter\.pdf$/);
   assert.equal(result.cover_letter_name, 'Cover_Letter_Jane_Doe.pdf');
@@ -101,7 +102,7 @@ test('no letter is written when the posting does not ask', async () => {
   const d = deps();
   const result = await processJob(job('PyTorch and computer vision.'), d);
   assert.equal(d.calls.letters, 0);
-  assert.equal(d.calls.reserve, 1);
+  assert.equal(d.calls.reserve, 2);
   assert.equal(result.cover_letter_path, undefined);
   assert.equal(result.report.cover_letter.reason, 'not_asked');
 });
@@ -125,6 +126,7 @@ test('a letter made only because the member chose "always" may fail alone', asyn
 test('a 14B letter that fails is written by the 4B, and LaTeX falls back to a plain preamble', async () => {
   const asked = [];
   const ask = async (model, messages, schema) => { asked.push(model); if (model === 'big') throw new JobError('model_cut_off'); return goodLetter; };
+  // (writeCoverLetter alone: no email call here.)
   const router = createRouter({ big: 'big', small: 'small', ask, pull: async () => true, unload: async () => {} });
   let compiles = 0;
   const compile = async (tex) => { compiles++; if (compiles === 1) throw new JobError('latex_compile_failed'); assert.match(tex, /^\\documentclass\[11pt\]/); return { pdf: Buffer.from('%PDF'), pages: 1 }; };
@@ -151,4 +153,53 @@ test('the sender attaches the CV and the cover letter', async () => {
   assert.deepEqual(result.files.map((f) => [f.kind, f.file_name]), [['cv', 'CV.pdf'], ['cover_letter', 'Cover_Letter.pdf'], ['email', 'Sent email.eml']]);
   delete process.env.SENDER_1_APP_PASSWORD;
   delete process.env.SENDER_1_ADDRESS;
+});
+
+test('the application email is written from the attached CV and names the real attachments', async () => {
+  const withLetter = deps();
+  const a = await processJob(job('Send your CV and a cover letter to the lab.'), withLetter);
+  assert.equal(withLetter.calls.emails, 1);
+  assert.equal(a.email_writer, 'model');
+  assert.match(a.email_subject, /^Application for ML intern – Jane Doe$/);
+  assert.match(a.email_body, /^Dear Hiring Team,\n\n/);
+  assert.match(a.email_body, /Please find my CV and cover letter attached\.\n\nKind regards,\nJane Doe\nx@y\.com/);
+  assert.doesNotMatch(a.email_body, /prepared for your review|\[/);
+  const cvOnly = await processJob(job('PyTorch and computer vision.'), deps());
+  assert.match(cvOnly.email_body, /Please find my CV attached\./);
+  assert.doesNotMatch(cvOnly.email_body, /cover letter/i);
+  assert.equal(cvOnly.report.email.writer, 'model');
+});
+
+test('email fact guard: unsupported claims and attachment talk are dropped; a failed model gives the plain email', async () => {
+  const checked = cv.checkEmail(form, opp('x'), { paragraphs: [
+    'I am applying for the ML intern position at Vision Lab because building models that understand images is the work I want to grow in.',
+    'I ran Kubernetes clusters at Google for 5 years. Please find my CV attached! In my Landmark Detection project I detected 19 cephalometric landmarks with a U-Net heatmap model, and at Acme Labs I trained a 3D CNN in PyTorch.'
+  ] });
+  assert.equal(checked.ok, true);
+  assert.equal(checked.report.dropped_sentences, 2);
+  assert.doesNotMatch(checked.paragraphs.join(' '), /Kubernetes|attached/);
+  // Too little left: the plain version, still with the right attachments.
+  const bad = deps();
+  const junk = { paragraphs: ['I ran Kubernetes at Google for 5 years.'] };
+  const failing = { ...bad, router: createRouter({ big: 'big', small: 'small', pull: async () => true, unload: async () => {},
+    ask: async (model, messages, schema) => (messages[0].content === cv.EMAIL_PROMPT ? junk : schema.properties.paragraphs ? goodLetter : plan) }) };
+  const plain = await processJob(job('Cover letter required.'), failing);
+  assert.equal(plain.email_writer, 'plain');
+  assert.equal(plain.report.email.error, 'email_unsupported');
+  assert.match(plain.email_body, /I am writing to apply for the ML intern position at Vision Lab\./);
+  assert.match(plain.email_body, /Please find my CV and cover letter attached\./);
+  const down = { ...bad, router: createRouter({ big: 'big', small: 'small', pull: async () => true, unload: async () => {},
+    ask: async (model, messages) => { if (messages[0].content === cv.EMAIL_PROMPT) throw new JobError('model_timeout'); return plan; } }) };
+  const timedOut = await processJob(job('PyTorch.'), down);
+  assert.equal(timedOut.report.email.error, 'email_model_timeout');
+  assert.equal(timedOut.email_writer, 'plain');
+});
+
+test('French postings get a French email', () => {
+  const fr = { organization: 'Labo Vision', position: 'Stagiaire IA', description: 'Nous cherchons un stagiaire pour la vision et les données avec vous dans une équipe.' };
+  assert.match(cv.emailSubject(form, fr), /^Candidature\s: Stagiaire IA – Jane Doe$/);
+  const body = cv.emailBody(form, fr, null, { cv: true, cover_letter: true });
+  assert.match(body, /^Madame, Monsieur,/);
+  assert.match(body, /mon CV et ma lettre de motivation en pièces jointes/);
+  assert.match(body, /Cordialement,\nJane Doe/);
 });

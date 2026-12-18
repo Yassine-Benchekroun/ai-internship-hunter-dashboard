@@ -1109,6 +1109,96 @@
     return [lang.greeting].concat(paragraphs, [lang.closing], name ? [name] : []).join('\n\n');
   }
 
+  // ------------------------------------------------------------------
+  // Application emails. The same open model writes a short email body from
+  // the CV that is attached (so it never names a project the attached CV
+  // left out), the same fact guard drops unsupported sentences, and the
+  // code, not the model, writes the greeting, the sentence that names the
+  // attachments, the closing and the signature, so they are always right.
+  // ------------------------------------------------------------------
+
+  var EMAIL_TEXT = {
+    en: {
+      greeting: 'Dear Hiring Team,', closing: 'Kind regards,', subject: 'Application for',
+      attached: { cv: 'Please find my CV attached.', both: 'Please find my CV and cover letter attached.', none: '' },
+      intro: function (opp) { return 'I am writing to apply for the ' + opp.position + (opp.organization ? ' position at ' + opp.organization : ' position') + '.'; },
+      outro: 'I would welcome the opportunity to discuss how I could contribute to your team.'
+    },
+    fr: {
+      greeting: 'Madame, Monsieur,', closing: 'Cordialement,', subject: 'Candidature\u00a0:',
+      attached: { cv: 'Vous trouverez mon CV en pièce jointe.', both: 'Vous trouverez mon CV et ma lettre de motivation en pièces jointes.', none: '' },
+      intro: function (opp) { return 'Je vous adresse ma candidature pour le poste de ' + opp.position + (opp.organization ? ' au sein de ' + opp.organization : '') + '.'; },
+      outro: 'Je reste à votre disposition pour un entretien.'
+    }
+  };
+
+  var EMAIL_PROMPT = [
+    'You write the body of a short application email from a student to an employer or lab.',
+    'Rules:',
+    '1. Use only facts written in the CANDIDATE CV. Never add a tool, skill, number, employer, title, date, grade or result that the CV does not state.',
+    '2. You may name the organization and the position from the JOB and say briefly why the work interests the candidate, but never claim a skill or experience the CV does not show.',
+    '3. Write 2 short paragraphs, 70 to 140 words in total: first, the role applied for and why it fits; second, the one or two CV projects or experiences most relevant to the job and what they show.',
+    '4. Plain, professional tone. No flattery, no exclamation marks, no buzzwords.',
+    '5. Do not write a greeting, a closing, a signature, a subject line or placeholders such as [Name]. Do not mention attachments, the CV or a cover letter; that sentence is added separately.',
+    '6. Answer with JSON only.'
+  ].join('\n');
+
+  var EMAIL_PARAGRAPH_MAX = 700;
+
+  function emailMessages(form, opp) {
+    var lang = LETTER_TEXT[letterLanguage(opp)];
+    var user = 'CANDIDATE CV\n' + masterView(form) + '\n\nJOB\n' + jobText(opp, 2000) + '\n\nWrite the email body in ' + lang.language + '. Return the JSON.';
+    return [{ role: 'system', content: EMAIL_PROMPT }, { role: 'user', content: user }];
+  }
+
+  function emailSchema() {
+    return { type: 'object', additionalProperties: false, required: ['paragraphs'], properties: {
+      paragraphs: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string', maxLength: EMAIL_PARAGRAPH_MAX } } } };
+  }
+
+  // Sentences that talk about attachments or sign the email are the code's job.
+  var EMAIL_OWN_RE = /\b(?:attach\w*|enclos\w*|cv|curriculum|r[ée]sum[ée]|cover letter|lettre de motivation|pi[èe]ces? jointes?|ci-joint\w*|regards|sincerely|cordialement)\b/i;
+
+  // Fact guard for the email body: the letter's guard plus the rules above.
+  // Returns { ok, paragraphs, report }.
+  function checkEmail(form, opp, answer) {
+    var list = answer && Array.isArray(answer.paragraphs) ? answer.paragraphs : [];
+    var own = 0;
+    var cleaned = list.map(function (p) {
+      if (typeof p !== 'string') return p;
+      return squash(p).trim().split(/(?<=[.!?])\s+/).filter(function (sentence) {
+        if (/!/.test(sentence) || EMAIL_OWN_RE.test(sentence)) { own++; return false; }
+        return true;
+      }).join(' ');
+    }).filter(function (p) { return typeof p !== 'string' || p.trim(); });
+    var checked = checkCoverLetter(form, opp, { paragraphs: cleaned });
+    checked.report.dropped_sentences += own;
+    var words = checked.report.words;
+    return { ok: checked.paragraphs.length >= 1 && words >= 40 && words <= 220, paragraphs: checked.paragraphs, report: checked.report };
+  }
+
+  function emailSubject(form, opp) {
+    var lang = EMAIL_TEXT[letterLanguage(opp)] || EMAIL_TEXT.en;
+    var name = candidateName(form);
+    var subject = lang.subject + ' ' + (opp.position || '') + (name ? ' \u2013 ' + name : '');
+    return squash(subject).trim().slice(0, 300);
+  }
+
+  // The whole email. attachments: { cv: boolean, cover_letter: boolean }.
+  // paragraphs: the checked model paragraphs, or null for the plain version.
+  function emailBody(form, opp, paragraphs, attachments) {
+    opp = opp || {};
+    attachments = attachments || {};
+    var lang = EMAIL_TEXT[letterLanguage(opp)] || EMAIL_TEXT.en;
+    var body = paragraphs && paragraphs.length ? paragraphs.slice() : [lang.intro(opp), lang.outro];
+    var attached = attachments.cv && attachments.cover_letter ? lang.attached.both : attachments.cv ? lang.attached.cv : lang.attached.none;
+    if (attached) body.push(attached);
+    var name = candidateName(form);
+    var contact = candidateContact(form);
+    var signature = [name].concat(contact).filter(Boolean).join('\n');
+    return [lang.greeting].concat(body, [lang.closing + (signature ? '\n' + signature : '')]).join('\n\n');
+  }
+
   root.AIH_cvCore = {
     FORM_VERSION: FORM_VERSION, SYSTEM_PROMPT: SYSTEM_PROMPT,
     parseMaster: parseMaster, render: render, optimize: optimize, masterView: masterView, jobText: jobText,
@@ -1117,6 +1207,7 @@
     coverLetterRequest: coverLetterRequest, coverLetterDecision: coverLetterDecision, letterLanguage: letterLanguage,
     letterMessages: letterMessages, letterSchema: letterSchema, checkCoverLetter: checkCoverLetter, LETTER_PROMPT: LETTER_PROMPT,
     renderCoverLetter: renderCoverLetter, coverLetterText: coverLetterText, candidateName: candidateName, candidateContact: candidateContact,
+    emailMessages: emailMessages, emailSchema: emailSchema, checkEmail: checkEmail, emailSubject: emailSubject, emailBody: emailBody, EMAIL_PROMPT: EMAIL_PROMPT,
     latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -91,6 +91,28 @@ shows a *Cover letter* button for each CV that has one, and the Email Outbox
 shows it under the CV. In the Outbox you can also attach your own cover letter
 PDF to any email.
 
+
+## Application emails
+
+With each tailored CV, the same model writes the application email: two short
+paragraphs on why the role fits and which CV projects matter for it. It reads
+the tailored CV (what is attached), so it never names a project the CV left
+out, and the cover letter's fact check drops any sentence that names a tool,
+number or name the CV does not state. The code, not the model, writes the
+greeting, the sentence that names the attachments ("Please find my CV and
+cover letter attached." or just the CV), the closing and the signature (name,
+email and phone from the CV header). French postings get a French email.
+
+The email becomes the posting's current AI draft, and an email that waits for
+this CV in the outbox takes it too, but only while its text is still the
+draft's own words: an email you edited is never changed. If the model's text
+does not pass the check, a plain version (role, attachments, closing) is used
+instead. Discovery never replaces these drafts with its template.
+
+CVs made before this existed get their email after the queued CVs, at most
+15 per runner per run (`CV_EMAIL_BACKFILL`), for postings you have not applied
+to whose deadline has not passed.
+
 ## Where the model runs
 
 `.github/workflows/cv-tailor.yml` runs every 15 minutes on GitHub's free runner
