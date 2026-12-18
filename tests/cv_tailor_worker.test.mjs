@@ -16,9 +16,13 @@ const plan = { summary: { 'summary-1': 'Student in deep learning.' }, entries: [
 
 // A router whose models answer from a script: answers[model] is a list of
 // plans or error codes, used in order.
+// Email calls are logged apart (emails) and answered with goodEmail.
+const goodEmail = { paragraphs: ['I am applying for the ML intern position because I want to build deep learning models for medical images, which is the work I have focused on in my studies.',
+  'In my Landmark Detection project I detected 19 cephalometric landmarks with a U-Net heatmap model, and at Acme Labs I trained a 3D CNN in PyTorch on CT scans.'] };
 function fakeRouter(answers = {}, options = {}) {
-  const asked = [];
+  const asked = [], emails = [];
   const ask = async (model, messages, schema, timeoutMs) => {
+    if (messages?.[0]?.content === cv.EMAIL_PROMPT) { emails.push(model); return answers.email ? answers.email.shift() : goodEmail; }
     asked.push(model);
     assert.ok(schema.properties.entries);
     const list = answers[model] || [plan];
@@ -27,13 +31,14 @@ function fakeRouter(answers = {}, options = {}) {
     return next;
   };
   const router = createRouter({ big: 'big', small: 'small', ask, pull: async () => true, unload: async () => {}, ...options });
-  return { router, asked };
+  return { router, asked, emails };
 }
 
 function deps(overrides = {}, answers, options) {
   const calls = { reserve: 0, upload: [] };
-  const { router, asked } = fakeRouter(answers, options);
+  const { router, asked, emails } = fakeRouter(answers, options);
   calls.asked = asked;
+  calls.emails = emails;
   return {
     calls,
     reserve: async () => { calls.reserve++; return { allowed: true }; },
@@ -47,8 +52,9 @@ function deps(overrides = {}, answers, options) {
 test('a tailoring job reserves credits, applies the plan and uploads into the owner folder', async () => {
   const d = deps();
   const result = await processJob(job, d);
-  assert.equal(d.calls.reserve, 1);
+  assert.equal(d.calls.reserve, 2, 'the CV plan and the email each reserve a credit');
   assert.deepEqual(d.calls.asked, ['big']);
+  assert.deepEqual(d.calls.emails, ['big'], 'the model that made the CV writes the email');
   assert.equal(result.model, 'big');
   assert.equal(result.report.fallback_reason, null);
   assert.match(result.pdf_path, /^u1\/[0-9a-f-]{36}-tailored-cv\.pdf$/);
@@ -117,12 +123,13 @@ test('the 4B takes over when the 14B times out, for the rest of the run', async 
   const first = await processJob(job, d);
   assert.equal(first.model, 'small');
   assert.equal(first.report.fallback_reason, 'primary_timeout');
-  assert.equal(d.calls.reserve, 2);
+  assert.equal(d.calls.reserve, 3);
   const second = await processJob(job, d);
   assert.equal(second.model, 'small');
   assert.equal(second.report.fallback_reason, 'primary_timeout');
   assert.deepEqual(d.calls.asked, ['big', 'small', 'small']);
-  assert.equal(d.calls.reserve, 3);
+  assert.deepEqual(d.calls.emails, ['small', 'small']);
+  assert.equal(d.calls.reserve, 5);
 });
 
 test('a broken or empty 14B answer is redone by the 4B for that CV only', async () => {
@@ -153,7 +160,7 @@ test('a 4B CV is made by the 4B alone, and its errors are the job error', async 
   assert.equal(result.report.model_size, '4b');
   assert.equal(result.report.fallback_reason, null);
   assert.deepEqual(d.calls.asked, ['small']);
-  assert.equal(d.calls.reserve, 1);
+  assert.equal(d.calls.reserve, 2);
   // A job without a size (claimed before the choice existed) is a 4B CV.
   const old = deps();
   await processJob({ ...job, model_size: undefined }, old);
@@ -266,4 +273,27 @@ test('the workflow runs the parallel runners and restarts itself only after prog
   assert.match(yml, /worker: \$\{\{ fromJSON\(needs\.plan\.outputs\.worker_list\) \}\}/);
   assert.match(yml, /fromJSON\(steps\.check\.outputs\.pending\) < fromJSON\(needs\.plan\.outputs\.pending\)/);
   assert.match(yml, /gh workflow run cv-tailor\.yml/);
+});
+
+test('emails for CVs made earlier: rescoring and backfill helpers', async () => {
+  const { writeEmail } = await import('../scripts/tailor-cvs.mjs');
+  const { router } = fakeRouter();
+  const tailored = cv.applyPlan(form0(), plan).form;
+  const item = { id: 'b1', user_id: 'u1', mode: 'email', opportunity: { organization: 'Vision Lab', position: 'ML intern', description: 'PyTorch' } };
+  const email = await writeEmail(item, tailored, 'small', { router, charge: async () => {}, coverLetter: false });
+  assert.equal(email.writer, 'model');
+  assert.match(email.body, /Please find my CV attached\./);
+  // No credits: no model call, and the error stops the run.
+  await assert.rejects(writeEmail(item, tailored, 'small', { router, charge: async () => { throw new JobError('monthly_credits_exhausted'); }, coverLetter: false }),
+    (e) => e.code === 'monthly_credits_exhausted');
+  const { rescoreAll, freshFacts } = await import('../scripts/rescore-opportunities.mjs');
+  const now = Date.parse('2026-12-18T00:00:00Z');
+  const facts = freshFacts([
+    { category: 'technology', name: 'Python', verification_status: 'verified', last_verified_at: '2026-12-17T00:00:00Z' },
+    { category: 'technology', name: 'PyTorch', verification_status: 'verified', last_verified_at: '2026-10-01T00:00:00Z' },
+  ], 168, now);
+  assert.deepEqual(facts.map((f) => f.name), ['Python']);
+  const changes = rescoreAll([{ id: 'o1', position: 'ML intern', description: 'Python', requirements: [], match_score: 10, score_breakdown: {} }], facts, '');
+  assert.equal(changes.length, 1);
+  assert.deepEqual(changes[0].verified_skills, ['Python']);
 });

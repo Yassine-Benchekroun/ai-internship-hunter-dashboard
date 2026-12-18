@@ -35,8 +35,12 @@ const minutes = (v, d, lo, hi) => Math.min(Math.max(Number(v || d), lo), hi) * 6
 const BIG_TIMEOUT_MS = minutes(env.CV_14B_TIMEOUT_MIN, 40, 1, 120);
 const SMALL_TIMEOUT_MS = minutes(env.CV_4B_TIMEOUT_MIN, 25, 1, 60);
 const RUN_BUDGET_MS = minutes(env.CV_RUN_BUDGET_MIN, 80, 5, 300);
-// A cover letter is a shorter answer than a CV plan.
+// A cover letter is a shorter answer than a CV plan; an email shorter still.
 const LETTER_TIMEOUT_MS = minutes(env.CV_LETTER_TIMEOUT_MIN, 15, 1, 60);
+const EMAIL_TIMEOUT_MS = minutes(env.CV_EMAIL_TIMEOUT_MIN, 10, 1, 30);
+// Emails for CVs made before emails were written by the model: at most this
+// many per run, after the queued CVs.
+const EMAIL_BACKFILL_LIMIT = Math.min(Math.max(Number(env.CV_EMAIL_BACKFILL || 15), 0), 60);
 // Time one CV needs after the model answered (compiles, upload).
 const FINISH_MS = 4 * 60 * 1000;
 const LIMIT = Math.min(Math.max(Number(env.CV_JOB_LIMIT || 8), 1), 30);
@@ -385,6 +389,11 @@ async function uploadPdf(objectPath, pdf) {
 export async function processJob(job, deps) {
   const { reserve, router, compile, upload } = deps;
   let form, tex, pdf, plan = null, report = null, model = null, letter = null;
+  // Every model call goes through the member's credit budget first.
+  const charge = async () => {
+    const credit = await reserve(job.user_id);
+    if (!credit?.allowed) throw new JobError(credit?.reason || 'model_credits_refused');
+  };
   if (job.mode === 'render') {
     if (!cv.validForm(job.input_form)) throw new JobError('form_invalid');
     form = job.input_form;
@@ -393,11 +402,6 @@ export async function processJob(job, deps) {
   } else {
     if (!cv.validForm(job.master_form)) throw new JobError('master_cv_invalid');
     if (!job.opportunity) throw new JobError('opportunity_missing');
-    // Every model call goes through the member's credit budget first.
-    const charge = async () => {
-      const credit = await reserve(job.user_id);
-      if (!credit?.allowed) throw new JobError(credit?.reason || 'model_credits_refused');
-    };
     const size = job.model_size === '14b' ? '14b' : '4b';
     const answer = await router.plan(job.master_form, cv.buildMessages(job.master_form, job.opportunity), cv.planSchema(job.master_form), charge, size);
     plan = answer.plan; model = answer.model;
@@ -425,9 +429,15 @@ export async function processJob(job, deps) {
       }
     }
   }
+  // The application email, written from the CV that is attached. It never
+  // fails the CV: without a usable model answer the plain version is used.
+  const email = job.mode === 'render' ? null
+    : await writeEmail(job, form, model, { router, charge, coverLetter: Boolean(letter) });
+  if (email) report.email = email.report;
   const pdfPath = `${job.user_id}/${randomUUID()}-tailored-cv.pdf`;
   await upload(pdfPath, pdf);
   const result = { plan, report, tailored_form: form, tex, pdf_path: pdfPath, attachment_name: attachmentName(form), model };
+  if (email) Object.assign(result, { email_subject: email.subject, email_body: email.body, email_writer: email.writer });
   if (letter) {
     const letterPath = `${job.user_id}/${randomUUID()}-cover-letter.pdf`;
     await upload(letterPath, letter.pdf);
@@ -460,19 +470,50 @@ export async function writeCoverLetter(job, model, { router, compile, charge }) 
   };
 }
 
+// Writes the application email for a tailored CV. form: the tailored CV
+// (what is attached). Returns { subject, body, writer, report }; writer is
+// 'model' when the model's paragraphs passed the fact guard, else 'plain'.
+// Only the credit check can throw: no credits means no model call at all.
+export async function writeEmail(job, form, model, { router, charge, coverLetter, timeoutMs = EMAIL_TIMEOUT_MS }) {
+  const opp = job.opportunity || {};
+  const attachments = { cv: true, cover_letter: Boolean(coverLetter) };
+  const subject = cv.emailSubject(form, opp);
+  let paragraphs = null, report = { writer: 'plain' };
+  try {
+    const { answer, model: used } = await router.letter(cv.emailMessages(form, opp), cv.emailSchema(), charge, model || SMALL, timeoutMs);
+    const checked = cv.checkEmail(form, opp, answer);
+    report = { writer: checked.ok ? 'model' : 'plain', model: used, words: checked.report.words,
+      dropped_sentences: checked.report.dropped_sentences, unsupported_terms: checked.report.terms.length };
+    if (checked.ok) paragraphs = checked.paragraphs;
+    else report.error = 'email_unsupported';
+  } catch (error) {
+    const code = error instanceof JobError ? error.code : 'email_failed';
+    if (/credits|not_invited|access/.test(code)) throw error;
+    report.error = code.startsWith('email_') ? code : 'email_' + code;
+  }
+  return { subject, body: cv.emailBody(form, opp, paragraphs, attachments), writer: report.writer, report };
+}
+
 // How many CVs are queued, and how many of them asked for the 14B (the
 // workflow downloads the 14B only then).
 async function check() {
   if (!SUPABASE_URL || !SERVICE_KEY) { console.log('CV tailor: Supabase secrets are not configured.'); return 0; }
-  const pending = Number(await rpc('automation_prepare_cv_jobs', { p_auto_limit: 10 })) || 0;
+  const queued = Number(await rpc('automation_prepare_cv_jobs', { p_auto_limit: 10 })) || 0;
+  // Emails still to write for CVs made before the model wrote emails. Before
+  // the database has the backfill functions this is simply 0.
+  let backlog = 0;
+  if (EMAIL_BACKFILL_LIMIT) {
+    try { backlog = Number(await rpc('automation_count_email_backfill', {})) || 0; } catch { backlog = 0; }
+  }
+  const pending = queued + backlog;
   let big = 0;
-  if (pending) {
+  if (queued) {
     const response = await fetch(`${SUPABASE_URL}/rest/v1/cv_tailor_jobs?status=eq.queued&model_size=eq.14b&select=id`, { headers: supabaseHeaders(SERVICE_KEY) });
     if (!response.ok) throw new Error(`queued_14b_http_${response.status}`);
     big = (await response.json()).length;
   }
   const workers = workerCount(pending);
-  console.log(`CV tailor: pending=${pending} pending_14b=${big} workers=${workers}`);
+  console.log(`CV tailor: pending=${pending} queued_cvs=${queued} emails_to_write=${backlog} pending_14b=${big} workers=${workers}`);
   const list = JSON.stringify(Array.from({ length: workers }, (_, i) => i + 1));
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `pending=${pending}\npending_14b=${big}\nworkers=${workers}\nworker_list=${list}\n`);
   return pending;
@@ -491,7 +532,7 @@ async function main() {
     compile: (tex) => compilePdf(tex),
     upload: uploadPdf
   };
-  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0, small: 0, big: 0, fallback: 0, letters: 0 };
+  const counts = { claimed: 0, done: 0, failed: 0, attached: 0, reverted: 0, small: 0, big: 0, fallback: 0, letters: 0, emails: 0, plain_emails: 0, rewritten: 0 };
   const errors = new Set(), reasons = new Set();
   // One job at a time, so jobs that do not fit in this run stay queued. A
   // 14B CV is only started while its time limit still fits in the run.
@@ -509,6 +550,9 @@ async function main() {
       if (result.cover_letter_path) counts.letters++;
       if (result.report?.cover_letter?.error) errors.add(result.report.cover_letter.error);
       counts.attached += Number(finished?.attached_emails || 0);
+      counts.rewritten += Number(finished?.rewritten_emails || 0);
+      if (result.email_writer === 'plain') counts.plain_emails++;
+      if (result.report?.email?.error) errors.add(result.report.email.error);
       counts.reverted += result.report ? result.report.reverted.length : 0;
       if (result.model === BIG) counts.big++;
       else if (result.model) counts.small++;
@@ -520,8 +564,33 @@ async function main() {
       counts.failed++; errors.add(code);
     }
   }
+  // Then emails for CVs made before the model wrote emails, with the 4B.
+  const charge = (userId) => async () => {
+    const credit = await deps.reserve(userId);
+    if (!credit?.allowed) throw new JobError(credit?.reason || 'model_credits_refused');
+  };
+  while (counts.emails < EMAIL_BACKFILL_LIMIT && deadline - Date.now() > EMAIL_TIMEOUT_MS + 60 * 1000) {
+    let item;
+    try { [item] = await rpc('automation_claim_email_backfill', { p_limit: 1 }); } catch { errors.add('email_backfill_unavailable'); break; }
+    if (!item) break;
+    try {
+      if (!cv.validForm(item.tailored_form)) throw new JobError('form_invalid');
+      const email = await writeEmail(item, item.tailored_form, SMALL, { router, charge: charge(item.user_id), coverLetter: item.cover_letter });
+      // A model that is not running would turn every email into the plain
+      // version: keep the claim free for a later run instead.
+      if (/^email_model_(unavailable|not_found|load_failed)$/.test(email.report.error || '')) throw new JobError(email.report.error);
+      await rpc('automation_save_job_email', { p_id: item.id, p_result: { email_subject: email.subject, email_body: email.body, email_writer: email.writer } });
+      counts.emails++;
+      if (email.writer === 'plain') counts.plain_emails++;
+    } catch (error) {
+      const code = error instanceof JobError && /^[a-z][a-z0-9_]{0,79}$/.test(error.code) ? error.code : 'email_backfill_failed';
+      errors.add(code);
+      await rpc('automation_save_job_email', { p_id: item.id, p_result: {} }).catch(() => {});
+      break;
+    }
+  }
   const tail = [errors.size ? `errors=${[...errors].join(',')}` : '', reasons.size ? `fallback_reasons=${[...reasons].join(',')}` : ''].filter(Boolean).join(' ');
-  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} model_4b=${counts.small} model_14b=${counts.big} fallbacks=${counts.fallback} attached_emails=${counts.attached} cover_letters=${counts.letters} reverted_rewrites=${counts.reverted} minutes=${Math.round((Date.now() - started) / 60000)}${tail ? ' ' + tail : ''}`);
+  console.log(`CV tailor: claimed=${counts.claimed} done=${counts.done} failed=${counts.failed} model_4b=${counts.small} model_14b=${counts.big} fallbacks=${counts.fallback} attached_emails=${counts.attached} cover_letters=${counts.letters} backfilled_emails=${counts.emails} plain_emails=${counts.plain_emails} rewritten_scheduled_emails=${counts.rewritten} reverted_rewrites=${counts.reverted} minutes=${Math.round((Date.now() - started) / 60000)}${tail ? ' ' + tail : ''}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

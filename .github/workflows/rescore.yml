@@ -1,0 +1,41 @@
+name: Rescore matches
+
+# Free on public repositories. Recomputes the match score of every saved
+# posting with the current scoring rules (scripts/rescore-opportunities.mjs).
+# Runs when the scoring code changes on main, and on demand. Discovery scores
+# new postings itself; this only catches up the ones already saved.
+#
+# Settings: secrets SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and
+# SCHEDULE_OWNER_USER_ID (the same as the email postings job).
+# Logs are public: the script prints only counts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/discover-opportunities/core.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rescore
+  cancel-in-progress: false
+
+jobs:
+  rescore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SCHEDULE_OWNER_USER_ID: ${{ secrets.SCHEDULE_OWNER_USER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Rescore saved postings
+        run: node scripts/rescore-opportunities.mjs

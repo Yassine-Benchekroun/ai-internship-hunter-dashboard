@@ -244,7 +244,7 @@ async function extract() {
     if (verified.rejected) { reject(verified.rejected); continue; }
     const opportunity = verified.opportunity;
     if (opportunity.application_channel !== 'email') { reject('no_application_address'); continue; }
-    const record = { ...opportunity, ...scoreOpportunity(opportunity, facts), source_is_single_posting: true,
+    const record = { ...opportunity, ...scoreOpportunity(opportunity, facts, master?.content ?? ''), source_is_single_posting: true,
       domain_relevance_reason: 'AI/ML internship posting that asks for applications by email; fields read from the page.' };
     try {
       const ingested = await call('automation_ingest_opportunities', { p_payload: { user_id: userId, source_name: SOURCE_NAME, opportunities: [record] } });

@@ -81,6 +81,8 @@ try {
   console.log('Cover letters: mode, owner guards, own-folder attachments and worker contracts passed.');
   await db.exec(await readFile('supabase/tests/application_file_history.sql', 'utf8'));
   console.log('Application history: frozen file copies for emails and online forms, owner reads, foreign paths refused.');
+  await db.exec(await readFile('supabase/tests/model_written_emails.sql', 'utf8'));
+  console.log('Model-written emails: drafts, waiting emails (owner words kept), backfill claims and rescoring passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;
