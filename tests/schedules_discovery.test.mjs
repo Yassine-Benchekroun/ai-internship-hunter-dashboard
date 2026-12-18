@@ -15,6 +15,8 @@ const facts = [
 test('only structured postings are extracted; nested graph supported and broken data ignored', () => {
   assert.deepEqual(jsonLdJobs(`<script type="application/ld+json">{"@graph":[${JSON.stringify(job)}]}</script>`), [job]);
   assert.deepEqual(jsonLdJobs('<h1>AI Internship</h1><script type="application/ld+json">oops</script>'), []);
+  // Pages that never name a JobPosting are skipped without parsing.
+  assert.deepEqual(jsonLdJobs('<script type="application/ld+json">{"@type":"Article"}</script><div itemscope itemtype="https://schema.org/Event"></div>'), []);
 });
 test('microdata fields stay within their organization and address scope', () => {
   const html = '<div itemscope itemtype="https://schema.org/JobPosting"><h1 itemprop="title">AI Intern</h1><div itemprop="hiringOrganization" itemscope itemtype="https://schema.org/Organization"><span itemprop="name">A Lab</span></div><div itemprop="jobLocation" itemscope itemtype="https://schema.org/Place"><div itemprop="address" itemscope itemtype="https://schema.org/PostalAddress"><meta itemprop="addressCountry" content="FR"></div></div><div itemprop="description">Machine learning research.</div></div>';

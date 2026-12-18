@@ -29,6 +29,9 @@ export function canonicalUrl(value) {
 }
 export function jsonLdJobs(html) {
   const jobs = [];
+  // Parsing a full page is the costliest step of a run, and most search
+  // results are not postings. JSON-LD and microdata both name the type.
+  if (!String(html).includes('JobPosting')) return jobs;
   const { document } = parseHTML(String(html));
   const visit = value => {
     if (Array.isArray(value)) return value.forEach(visit);
