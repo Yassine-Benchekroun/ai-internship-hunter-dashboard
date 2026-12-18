@@ -291,6 +291,14 @@ test('final quota uses authoritative stored events rather than counting write re
   assert.equal(result.counts.inserted_count,1);
 });
 
+test('a recount that cannot finish in time keeps the saved work instead of crashing the run', async () => {
+  const {result}=await runDiscovery({target:1,daily:0,previous:[],postings:[newPosting],checkCount:(daily,call)=>call===2 ? -1 : daily});
+  assert.equal(result.status,'partial');
+  assert.equal(result.counts.daily_discovered,1);
+  assert.equal(result.counts.daily_shortfall,0);
+  assert.ok(result.errors.includes('discovery_daily_recount_skipped'));
+});
+
 test('dry run estimates distinct new postings and leaves persisted progress unchanged', async () => {
   const {result,fixture}=await runDiscovery({target:1,daily:0,previous:[oldRecord],postings:[oldPosting,newPosting],dryRun:true});
   assert.equal(result.status,'completed');

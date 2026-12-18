@@ -436,7 +436,10 @@ export async function handleDiscovery(request: Request): Promise<Response> {
       if (!importMode && projectedCount >= target) break;
     }
     if (!dryRun && !importMode) {
-      counts.daily_discovered = await dailyCount(admin, userId, run.started_at, runDeadline);
+      // A slow last batch can leave too little time for the recount. Then the
+      // run's own inserts give the count, so saved work is not reported as a crash.
+      try { counts.daily_discovered = await dailyCount(admin, userId, run.started_at, runDeadline); }
+      catch { counts.daily_discovered = projectedCount; errors.push("discovery_daily_recount_skipped"); }
       counts.daily_shortfall = Math.max(0, target - counts.daily_discovered);
     }
     const unmetQuota = !importMode && (dryRun ? projectedCount : counts.daily_discovered) < target;
