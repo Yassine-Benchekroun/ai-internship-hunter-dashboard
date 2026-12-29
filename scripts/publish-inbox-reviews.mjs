@@ -307,12 +307,13 @@ export function buildReviewIssueBody({
   mention = '',
   cvFileName = 'CV.pdf',
   coverLetterFileName = null,
+  downloadUrls = {},
 }) {
   const baseBlob = `https://github.com/${repo}/blob/main/${folderPath}`;
   const baseDownload = `https://github.com/${repo}/raw/refs/heads/main/${folderPath}`;
-  const dlHtmlUrl = `${baseDownload}/apply.html?download=`;
-  const dlCvUrl = `${baseDownload}/${encodeURIComponent(cvFileName)}?download=`;
-  const dlClUrl = coverLetterFileName ? `${baseDownload}/${encodeURIComponent(coverLetterFileName)}?download=` : null;
+  const dlHtmlUrl = downloadUrls.html || `${baseDownload}/apply.html?download=`;
+  const dlCvUrl = downloadUrls.cv || `${baseDownload}/${encodeURIComponent(cvFileName)}?download=`;
+  const dlClUrl = coverLetterFileName ? (downloadUrls.coverLetter || `${baseDownload}/${encodeURIComponent(coverLetterFileName)}?download=`) : null;
   const formUrl = opportunity.application_url || applicationFormUrl(opportunity.source_url) || opportunity.source_url || '';
   const recipient = (draft.recipient && EMAIL_RE.test(draft.recipient) ? draft.recipient : null)
     || (opportunity.contact && EMAIL_RE.test(opportunity.contact) ? opportunity.contact : null);
@@ -425,6 +426,33 @@ async function downloadStorage(objectPath) {
   });
   if (!response.ok) throw new Error('storage_download_failed');
   return Buffer.from(await response.arrayBuffer());
+}
+
+async function uploadStorage(objectPath, buffer, contentType = 'text/plain') {
+  const encoded = objectPath.split('/').map(encodeURIComponent).join('/');
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/application-files/${encoded}`, {
+    method: 'POST',
+    headers: { ...supabaseHeaders(SERVICE_KEY), 'Content-Type': contentType, 'x-upsert': 'true' },
+    body: buffer,
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error('storage_upload_failed');
+}
+
+async function createSignedDownloadUrl(objectPath, downloadName, expiresIn = 30 * 24 * 60 * 60) {
+  if (!objectPath) return null;
+  const encoded = objectPath.split('/').map(encodeURIComponent).join('/');
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/application-files/${encoded}`, {
+    method: 'POST',
+    headers: supabaseHeaders(SERVICE_KEY),
+    body: JSON.stringify({ expiresIn }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) return null;
+  const data = await response.json();
+  if (!data?.signedURL) return null;
+  const sep = data.signedURL.includes('?') ? '&' : '?';
+  return `${SUPABASE_URL}/storage/v1${data.signedURL}${sep}download=${encodeURIComponent(downloadName)}`;
 }
 
 async function ghApi(repoPath, { method = 'GET', body } = {}) {
@@ -546,7 +574,22 @@ async function main() {
                 cvBase64: cvBuf.toString('base64'),
                 coverLetterBase64: clBuf ? clBuf.toString('base64') : '',
               });
-              await upsertGithubFile(INBOX_REPO, `${folderPath}/apply.html`, Buffer.from(html, 'utf8'), `Add interactive workspace for ${c.opportunity.id}`);
+              const htmlBuf = Buffer.from(html, 'utf8');
+              await upsertGithubFile(INBOX_REPO, `${folderPath}/apply.html`, htmlBuf, `Add interactive workspace for ${c.opportunity.id}`);
+
+              // Upload apply.html to private Supabase Storage (text/plain with ?download=apply.html)
+              // and mint 30-day signed download URLs so 1-tap phone downloads work even when mobile
+              // Chrome is not signed into github.com.
+              const htmlStoragePath = `${c.userId}/packs/${c.opportunity.id}/apply.html`;
+              let htmlDownloadUrl = null;
+              try {
+                await uploadStorage(htmlStoragePath, htmlBuf, 'text/plain');
+                htmlDownloadUrl = await createSignedDownloadUrl(htmlStoragePath, 'apply.html');
+              } catch { /* fallback to GitHub raw URL */ }
+              const [cvDownloadUrl, clDownloadUrl] = await Promise.all([
+                createSignedDownloadUrl(c.job.pdf_path, cvFileName).catch(() => null),
+                c.job.cover_letter_path && clFileName ? createSignedDownloadUrl(c.job.cover_letter_path, clFileName).catch(() => null) : null,
+              ]);
 
               const dlTag = c.opportunity.deadline ? ` (Deadline: ${c.opportunity.deadline})` : '';
               const title = `[Review] ${c.opportunity.organization || 'Opportunity'} — ${c.opportunity.position || 'Internship'}${dlTag}`.slice(0, 240);
@@ -560,6 +603,7 @@ async function main() {
                 mention: INBOX_OWNER,
                 cvFileName,
                 coverLetterFileName: clFileName,
+                downloadUrls: { html: htmlDownloadUrl, cv: cvDownloadUrl, coverLetter: clDownloadUrl },
               });
               const issue = await ghApi(`/repos/${INBOX_REPO}/issues`, {
                 method: 'POST',

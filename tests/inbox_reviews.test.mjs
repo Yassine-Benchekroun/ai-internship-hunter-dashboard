@@ -92,10 +92,18 @@ test('buildReviewIssueBody builds distinct mobile-friendly issues for email-appl
     mention: 'Yassine-Benchekroun',
     cvFileName: 'CV_Yassine.pdf',
     coverLetterFileName: 'Cover_Letter_Yassine.pdf',
+    downloadUrls: {
+      html: 'https://proj.supabase.co/storage/v1/object/sign/application-files/u1/apply.html?token=abc&download=apply.html',
+      cv: 'https://proj.supabase.co/storage/v1/object/sign/application-files/u1/cv.pdf?token=def&download=CV_Yassine.pdf',
+      coverLetter: 'https://proj.supabase.co/storage/v1/object/sign/application-files/u1/cl.pdf?token=ghi&download=Cover_Letter_Yassine.pdf',
+    },
   });
   assert.match(formBody, /`form-apply`/);
   assert.match(formBody, /comment \*\*`done`\*\*/i);
   assert.match(formBody, /https:\/\/jobs\.lever\.co\/acme\/12345\/apply/);
+  assert.match(formBody, /https:\/\/proj\.supabase\.co\/storage\/v1\/object\/sign\/application-files\/u1\/apply\.html\?token=abc&download=apply\.html/);
+  assert.match(formBody, /https:\/\/proj\.supabase\.co\/storage\/v1\/object\/sign\/application-files\/u1\/cv\.pdf\?token=def&download=CV_Yassine\.pdf/);
+  assert.match(formBody, /https:\/\/proj\.supabase\.co\/storage\/v1\/object\/sign\/application-files\/u1\/cl\.pdf\?token=ghi&download=Cover_Letter_Yassine\.pdf/);
 });
 
 test('parseApprovalCommand recognizes approve, reject, done and ignores unrelated notes', () => {
