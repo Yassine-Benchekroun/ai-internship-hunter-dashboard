@@ -996,17 +996,41 @@
   }
 
   var LETTER_TEXT = {
-    en: { language: 'English', greeting: 'Dear Hiring Team,', closing: 'Kind regards,', re: 'Application for', dateLocale: 'en-GB' },
-    fr: { language: 'French', greeting: 'Madame, Monsieur,', closing: 'Je vous prie d\u2019agréer, Madame, Monsieur, l\u2019expression de mes salutations distinguées.', re: 'Candidature\u00a0:', dateLocale: 'fr-FR' }
+    en: {
+      language: 'English',
+      attentionPrefix: 'To the Attention of ',
+      defaultRecipient: 'the Hiring Manager',
+      greetingDefault: 'Dear Hiring Manager,',
+      greetingNamed: function (who) { return 'Dear ' + String(who || '').replace(/^the\s+/i, '') + ','; },
+      closing: 'Thank you for your time and consideration. Yours sincerely,',
+      subjectPrefix: 'Subject: ',
+      re: 'Application for',
+      dateLocale: 'en-US'
+    },
+    fr: {
+      language: 'French',
+      attentionPrefix: '\u00c0 l\u2019attention de ',
+      defaultRecipient: 'la Direction du Recrutement',
+      greetingDefault: 'Madame, Monsieur,',
+      greetingNamed: function (who) { return 'Bonjour ' + who + ','; },
+      closing: 'Je vous remercie de l\u2019attention port\u00e9e \u00e0 ma candidature. Veuillez agr\u00e9er, Madame, Monsieur, l\u2019expression de mes salutations distingu\u00e9es.',
+      subjectPrefix: 'Objet\u00a0: ',
+      re: 'Candidature pour',
+      dateLocale: 'fr-FR'
+    }
   };
 
   var LETTER_PROMPT = [
-    'You write a short cover letter for a student applying to one job or research opportunity.',
+    'You write a formal one-page cover letter for a student applying to one internship, job, or research opportunity.',
     'Rules:',
     '1. Use only facts written in the CANDIDATE CV. Never add a tool, skill, number, employer, title, date, grade or result that the CV does not state.',
-    '2. You may name the organization and the position from the JOB and say why the work interests the candidate, but never claim a skill or experience the CV does not show.',
-    '3. Write 3 or 4 short paragraphs, 200 to 320 words in total: why this role; the two or three CV projects or experiences most relevant to the job and what they show; a short closing paragraph asking for an interview.',
-    '4. Do not write a greeting, an address, a date, a signature or placeholders such as [Name]; they are added separately.',
+    '2. You may name the organization and the position from the JOB and explain why the work aligns with the candidate, but never claim a skill or experience the CV does not show.',
+    '3. Write exactly 4 concise, cohesive paragraphs, 220 to 320 words in total:',
+    '   - Paragraph 1: state the candidate\'s current academic program/standing from the CV, express interest in the specific role and organization, and explain why it aligns with their goals.',
+    '   - Paragraph 2: highlight the strongest relevant technical background and a flagship CV project or experience with concrete outcomes.',
+    '   - Paragraph 3: connect complementary CV technical skills, tools, or architecture experience to how the candidate can contribute effectively within the team.',
+    '   - Paragraph 4: summarize eagerness to contribute to the organization and state availability for further discussion or an interview.',
+    '4. Do not write a header, address, date, subject line, greeting, "Thank you for your time and consideration", sign-off, signature, or placeholders such as [Name]; they are added separately.',
     '5. Answer with JSON only.'
   ].join('\n');
 
@@ -1062,43 +1086,176 @@
     return m ? latexToText(m[1]).replace(/[^\p{L}\p{N} .'-]+/gu, '').trim() : '';
   }
 
-  // Email and phone from the CV header, for the letter's header line.
-  function candidateContact(form) {
-    var doc = String(form.preamble || '').split('\\begin{document}').pop();
-    doc = doc.replace(/\\href\s*\{mailto:([^{}]*)\}/g, ' $1 ');
-    var text = latexToText(doc);
+  // Full candidate header details parsed from the CV header block:
+  // { name, city, phone, email, linkedin, github }.
+  function candidateDetails(form) {
+    var doc = String((form && form.preamble) || '').split('\\begin{document}').pop() || '';
+    var name = candidateName(form);
+
+    // Extract clickable links (LinkedIn, GitHub, mailto) before stripping LaTeX.
+    var hrefs = [];
+    var hrefRe = /\\href\s*\{([^{}]*)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
+    var hm;
+    while ((hm = hrefRe.exec(doc))) {
+      hrefs.push({ url: hm[1].trim(), label: latexToText(hm[2]).trim() });
+    }
+
+    var withMailto = doc.replace(/\\href\s*\{mailto:([^{}]*)\}/g, ' $1 ');
+    var text = latexToText(withMailto);
     var email = (text.match(/[^\s@|,;()]+@[^\s@|,;()]+\.[A-Za-z]{2,}/) || [''])[0];
     var phone = (text.match(/\+?\d[\d ().-]{7,}\d/) || [''])[0].trim();
-    return [email, phone].filter(Boolean);
+
+    var linkedin = null, github = null;
+    hrefs.forEach(function (h) {
+      if (!linkedin && /linkedin\.com/i.test(h.url + ' ' + h.label)) {
+        var liDisplay = h.label.replace(/^linkedin\s*:\s*/i, '').replace(/^https?:\/\/(?:www\.)?/i, '').trim()
+          || h.url.replace(/^https?:\/\/(?:www\.)?/i, '').trim();
+        linkedin = { url: /^https?:\/\//i.test(h.url) ? h.url : 'https://' + liDisplay, display: liDisplay };
+      } else if (!github && /github\.com/i.test(h.url + ' ' + h.label)) {
+        var ghDisplay = h.label.replace(/^github\s*:\s*/i, '').replace(/^https?:\/\/(?:www\.)?/i, '').trim()
+          || h.url.replace(/^https?:\/\/(?:www\.)?/i, '').trim();
+        github = { url: /^https?:\/\//i.test(h.url) ? h.url : 'https://' + ghDisplay, display: ghDisplay };
+      }
+    });
+    if (!linkedin) {
+      var liM = text.match(/(?:https?:\/\/)?(?:www\.)?(linkedin\.com\/in\/[^\s|,;()]+)/i);
+      if (liM) linkedin = { url: 'https://' + liM[1], display: liM[1] };
+    }
+    if (!github) {
+      var ghM = text.match(/(?:https?:\/\/)?(?:www\.)?(github\.com\/[^\s|,;()]+)/i);
+      if (ghM) github = { url: 'https://' + ghM[1], display: ghM[1] };
+    }
+
+    // Extract city from the header line(s) after removing the name line.
+    var bodyOnly = doc.replace(/\\textbf\s*\{\s*\\(?:Huge|huge|LARGE|Large)[\s\S]*?\}(?:\s*\\\\)?/, '')
+      .replace(/\\(?:Huge|huge|LARGE|Large)\s*(?:\\scshape\s*|\\bfseries\s*)*[^{}\\]+/, '');
+    var rawLines = bodyOnly.replace(/\\href\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g, '$1')
+      .replace(/\$\\?\s*\|\s*\$/g, '|')
+      .split(/\\\\|\r?\n/);
+    var city = '';
+    for (var i = 0; i < rawLines.length && !city; i++) {
+      var segs = rawLines[i].split('|');
+      for (var j = 0; j < segs.length; j++) {
+        var cand = latexToText(segs[j]).replace(/^[\s•·–—-]+|[\s•·–—-]+$/g, '').trim();
+        if (!cand || cand.length < 2 || cand.length > 50) continue;
+        if (name && cand.toLowerCase() === name.toLowerCase()) continue;
+        if (/@|linkedin|github|http|www\.|\d{4,}/i.test(cand)) continue;
+        if (/^[\p{L} .'-]+(?:,\s*[\p{L} .'-]+)?$/u.test(cand)) {
+          city = cand.split(',')[0].trim();
+          break;
+        }
+      }
+    }
+
+    return { name: name, city: city, phone: phone, email: email, linkedin: linkedin, github: github };
   }
 
-  var PLAIN_LETTER_PREAMBLE = '\\documentclass[11pt]{article}\n\\usepackage[margin=1in]{geometry}\n\\begin{document}\n';
+  // Email and phone from the CV header, for email signatures and headers.
+  function candidateContact(form) {
+    var d = candidateDetails(form);
+    return [d.email, d.phone].filter(Boolean);
+  }
 
-  // The letter as LaTeX. preamble: 'cv' reuses the CV's own preamble (same
-  // fonts and margins); 'plain' is a fallback that always compiles.
+  function cleanRecipientPerson(opp) {
+    var person = String((opp && opp.professor_researcher) || '').trim();
+    if (!person || /^(?:unknown|n\/a|none|tbd|hiring team|hiring manager|-)$/i.test(person)) return '';
+    return person;
+  }
+
+  function letterGreeting(opp, lang) {
+    var person = cleanRecipientPerson(opp);
+    return person ? lang.greetingNamed(person) : lang.greetingDefault;
+  }
+
+  function stripTrailingClosing(paragraphs) {
+    var out = (paragraphs || []).slice();
+    if (!out.length) return out;
+    var last = String(out[out.length - 1] || '')
+      .replace(/\s*Thank you for your time and consideration\.?\s*(?:Yours sincerely,?|Kind regards,?|Best regards,?)?\s*$/i, '')
+      .replace(/\s*Je vous remercie de l['’]attention port[ée]e [àa] ma candidature\.?\s*$/i, '')
+      .trim();
+    if (last) out[out.length - 1] = last;
+    else out.pop();
+    return out;
+  }
+
+  var PLAIN_LETTER_PREAMBLE = '\\documentclass[11pt]{article}\n\\usepackage[margin=1in]{geometry}\n\\usepackage[hidelinks]{hyperref}\n\\begin{document}\n';
+
+  // The letter as LaTeX, structured as a clean formal one-page business/academic
+  // cover letter: left-aligned candidate header (Name, City, Phone | Email,
+  // LinkedIn |, GitHub), City + Date, Recipient block ("To the Attention of ..."),
+  // bold Subject line, Greeting, 4 body paragraphs, closing line, and bold signature.
+  // preamble: 'cv' reuses the CV's own preamble; 'plain' is a safe fallback.
   function renderCoverLetter(form, opp, paragraphs, options) {
     options = options || {};
     opp = opp || {};
-    var lang = LETTER_TEXT[options.language || letterLanguage(opp)] || LETTER_TEXT.en;
-    var name = candidateName(form);
+    var langCode = options.language || letterLanguage(opp);
+    var lang = LETTER_TEXT[langCode] || LETTER_TEXT.en;
+    var info = candidateDetails(form);
     var date = options.date || new Date();
-    var dateText = typeof date === 'string' ? date : date.toLocaleDateString(lang.dateLocale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    var dateText = typeof date === 'string'
+      ? date
+      : date.toLocaleDateString(lang.dateLocale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    var dateLine = info.city
+      ? (langCode === 'fr' ? info.city + ', le ' + dateText : info.city + ', ' + dateText)
+      : dateText;
+
     var head = PLAIN_LETTER_PREAMBLE;
-    var cvHead = String(form.preamble || '');
+    var cvHead = String((form && form.preamble) || '');
     var at = cvHead.indexOf('\\begin{document}');
     if (options.preamble !== 'plain' && at >= 0) head = cvHead.slice(0, at + '\\begin{document}'.length) + '\n';
-    var lines = [head,
-      '\\pagestyle{empty}\\setlength{\\parindent}{0pt}\\setlength{\\parskip}{0.8em}',
-      name ? '{\\Large\\textbf{' + textToLatex(name) + '}}\\par' : ''];
-    var contact = candidateContact(form);
-    if (contact.length) lines.push('{\\small ' + contact.map(textToLatex).join(' \\textbar{} ') + '}\\par');
-    lines.push('\\vspace{1em}', textToLatex(dateText) + '\\par');
-    if (opp.organization) lines.push(textToLatex(opp.organization) + '\\par');
-    if (opp.position) lines.push('\\textbf{' + textToLatex(lang.re + ' ' + opp.position) + '}\\par');
-    lines.push('\\vspace{0.5em}', textToLatex(lang.greeting) + '\\par');
-    paragraphs.forEach(function (p) { lines.push(textToLatex(p) + '\\par'); });
-    lines.push(textToLatex(lang.closing) + '\\par', '\\vspace{1.5em}');
-    if (name) lines.push(textToLatex(name) + '\\par');
+
+    var lines = [
+      head,
+      '\\ifdefined\\newgeometry\\newgeometry{margin=1in}\\fi',
+      '\\pagestyle{empty}\\sffamily\\setlength{\\parindent}{0pt}\\setlength{\\parskip}{0.85em}\\linespread{1.08}\\selectfont'
+    ];
+
+    // 1. Candidate header block (compact single-spaced left block)
+    var headerRows = [];
+    if (info.name) headerRows.push('{\\Large\\textbf{' + textToLatex(info.name) + '}}');
+    if (info.city) headerRows.push(textToLatex(info.city));
+    var contactLine = [info.phone, info.email].filter(Boolean).map(textToLatex).join(' \\textbar{} ');
+    if (contactLine) headerRows.push(contactLine);
+    if (info.linkedin && info.github) {
+      headerRows.push('LinkedIn: ' + textToLatex(info.linkedin.display) + ' \\textbar{}');
+      headerRows.push('GitHub: ' + textToLatex(info.github.display));
+    } else if (info.linkedin) {
+      headerRows.push('LinkedIn: ' + textToLatex(info.linkedin.display));
+    } else if (info.github) {
+      headerRows.push('GitHub: ' + textToLatex(info.github.display));
+    }
+    if (headerRows.length) {
+      lines.push('{\\setlength{\\parskip}{0pt}' + headerRows.join('\\\\\n') + '\\par}');
+    }
+
+    // 2. City + Date
+    lines.push('\\vspace{1.1em}', textToLatex(dateLine) + '\\par');
+
+    // 3. Recipient block
+    var person = cleanRecipientPerson(opp);
+    var recipientRows = ['\\textbf{' + textToLatex(lang.attentionPrefix + (person || lang.defaultRecipient)) + '}'];
+    if (opp.lab && opp.lab !== opp.organization && !/^unknown$/i.test(String(opp.lab))) {
+      recipientRows.push(textToLatex(opp.lab));
+    }
+    if (opp.organization) recipientRows.push(textToLatex(opp.organization));
+    var oppPlace = [opp.city, opp.country].filter(function (v) { return v && !/^unknown$/i.test(String(v)); }).join(', ');
+    if (oppPlace) recipientRows.push(textToLatex(oppPlace));
+    lines.push('\\vspace{0.9em}', '{\\setlength{\\parskip}{0pt}' + recipientRows.join('\\\\\n') + '\\par}');
+
+    // 4. Bold Subject line
+    if (opp.position) {
+      lines.push('\\vspace{1.0em}', '\\textbf{' + textToLatex(lang.subjectPrefix + lang.re + ' ' + opp.position) + '}\\par');
+    }
+
+    // 5. Greeting + Body paragraphs
+    var bodyParagraphs = stripTrailingClosing(paragraphs);
+    lines.push('\\vspace{0.7em}', textToLatex(letterGreeting(opp, lang)) + '\\par');
+    bodyParagraphs.forEach(function (p) { lines.push(textToLatex(p) + '\\par'); });
+
+    // 6. Closing + Bold signature
+    lines.push('\\vspace{0.4em}', textToLatex(lang.closing) + '\\par', '\\vspace{0.8em}');
+    if (info.name) lines.push('\\textbf{' + textToLatex(info.name) + '}\\par');
     lines.push('\\end{document}', '');
     return lines.filter(function (l) { return l !== ''; }).join('\n') + '\n';
   }
@@ -1106,7 +1263,11 @@
   // The letter as plain text (shown in CV Studio).
   function coverLetterText(opp, paragraphs, name) {
     var lang = LETTER_TEXT[letterLanguage(opp)] || LETTER_TEXT.en;
-    return [lang.greeting].concat(paragraphs, [lang.closing], name ? [name] : []).join('\n\n');
+    var bodyParagraphs = stripTrailingClosing(paragraphs);
+    var subject = opp && opp.position ? lang.subjectPrefix + lang.re + ' ' + opp.position : '';
+    return (subject ? [subject] : [])
+      .concat([letterGreeting(opp, lang)], bodyParagraphs, [lang.closing], name ? [name] : [])
+      .join('\n\n');
   }
 
   // ------------------------------------------------------------------
@@ -1206,7 +1367,7 @@
     weighPlan: weighPlan,
     coverLetterRequest: coverLetterRequest, coverLetterDecision: coverLetterDecision, letterLanguage: letterLanguage,
     letterMessages: letterMessages, letterSchema: letterSchema, checkCoverLetter: checkCoverLetter, LETTER_PROMPT: LETTER_PROMPT,
-    renderCoverLetter: renderCoverLetter, coverLetterText: coverLetterText, candidateName: candidateName, candidateContact: candidateContact,
+    renderCoverLetter: renderCoverLetter, coverLetterText: coverLetterText, candidateName: candidateName, candidateContact: candidateContact, candidateDetails: candidateDetails,
     emailMessages: emailMessages, emailSchema: emailSchema, checkEmail: checkEmail, emailSubject: emailSubject, emailBody: emailBody, EMAIL_PROMPT: EMAIL_PROMPT,
     latexToText: latexToText, textToLatex: textToLatex, unsupported: unsupported, validForm: validForm
   };

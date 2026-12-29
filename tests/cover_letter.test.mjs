@@ -70,19 +70,65 @@ test('the letter fact guard drops sentences the CV does not support', () => {
   assert.equal(cv.checkCoverLetter(form, opp('x'), {}).ok, false);
 });
 
-test('the letter is rendered with the CV preamble and escaped text', () => {
-  const tex = cv.renderCoverLetter(form, { organization: 'R&D Lab', position: 'Intern_1' }, ['I scored 100% on it.', 'Second.'], { date: '17 December 2026', language: 'en' });
+test('the letter is rendered with the CV preamble, formal layout, and escaped text', () => {
+  const tex = cv.renderCoverLetter(
+    form,
+    { organization: 'R&D Lab', position: 'Intern_1', city: 'Rabat', country: 'Morocco' },
+    ['I scored 100% on it.', 'Second paragraph.', 'Third paragraph.', 'Fourth paragraph. Thank you for your time and consideration.'],
+    { date: 'May 6, 2026', language: 'en' }
+  );
   assert.match(tex, /^\\documentclass\[letterpaper,11pt\]\{article\}/);
-  assert.match(tex, /R\\&D Lab/);
-  assert.match(tex, /Application for Intern\\_1/);
-  assert.match(tex, /100\\% on it/);
+  assert.match(tex, /\\ifdefined\\newgeometry\\newgeometry\{margin=1in\}\\fi/);
+  assert.match(tex, /\\sffamily/);
   assert.match(tex, /\{\\Large\\textbf\{Jane Doe\}\}/);
-  assert.match(tex, /x@y\.com/);
-  assert.match(tex, /\\end\{document\}\n$/);
+  assert.match(tex, /123-456-7890 \\textbar\{\} x@y\.com/);
+  assert.match(tex, /May 6, 2026/);
+  assert.match(tex, /\\textbf\{To the Attention of the Hiring Manager\}/);
+  assert.match(tex, /R\\&D Lab/);
+  assert.match(tex, /Rabat, Morocco/);
+  assert.match(tex, /\\textbf\{Subject: Application for Intern\\_1\}/);
+  assert.match(tex, /Dear Hiring Manager,/);
+  assert.match(tex, /100\\% on it/);
+  assert.match(tex, /Thank you for your time and consideration\. Yours sincerely,/);
+  assert.equal((tex.match(/Thank you for your time and consideration/g) || []).length, 1, 'duplicate closing sentence is stripped');
+  assert.match(tex, /\\textbf\{Jane Doe\}\\par\n\\end\{document\}\n$/);
   assert.match(cv.renderCoverLetter(form, {}, ['a', 'b'], { preamble: 'plain' }), /^\\documentclass\[11pt\]\{article\}/);
   const fr = cv.renderCoverLetter(form, { position: 'Stagiaire', description: 'Nous cherchons un stagiaire pour la vision et les données avec vous dans une équipe.' }, ['a', 'b'], { date: '17 décembre 2026' });
   assert.match(fr, /Madame, Monsieur,/);
-  assert.match(fr, /Candidature/);
+  assert.match(fr, /Objet/);
+  assert.match(fr, /Candidature pour Stagiaire/);
+});
+
+test('the formal cover letter parses city, LinkedIn, GitHub, and named recipient from the master CV header', () => {
+  const richTex = readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8')
+    .replace(
+      '\\small 123-456-7890 $|$ \\href{mailto:x@y.com}{\\underline{x@y.com}}',
+      'Fes, Morocco $|$ \\small 0600000000 $|$ \\href{mailto:jane@example.org}{\\underline{jane@example.org}} \\\\\n' +
+      '    \\href{https://www.linkedin.com/in/jane-doe-123}{\\underline{LinkedIn: linkedin.com/in/jane-doe}} $|$\n' +
+      '    \\href{https://github.com/jane-doe}{\\underline{GitHub: github.com/jane-doe}}'
+    );
+  const richForm = cv.parseMaster(richTex);
+  const details = cv.candidateDetails(richForm);
+  assert.equal(details.name, 'Jane Doe');
+  assert.equal(details.city, 'Fes');
+  assert.equal(details.phone, '0600000000');
+  assert.equal(details.email, 'jane@example.org');
+  assert.equal(details.linkedin.display, 'linkedin.com/in/jane-doe');
+  assert.equal(details.github.display, 'github.com/jane-doe');
+
+  const tex = cv.renderCoverLetter(
+    richForm,
+    { professor_researcher: 'the Director of Population', lab: 'Directorate of Population', organization: 'Ministry of Health', city: 'Rabat', country: 'Morocco', position: 'AI Contributor' },
+    ['First paragraph.', 'Second paragraph.', 'Third paragraph.', 'Fourth paragraph.'],
+    { date: 'May 6, 2026', language: 'en' }
+  );
+  assert.match(tex, /\{\\Large\\textbf\{Jane Doe\}\}\\\\\nFes\\\\\n0600000000 \\textbar\{\} jane@example\.org\\\\\nLinkedIn: linkedin\.com\/in\/jane-doe \\textbar\{\}\\\\\nGitHub: github\.com\/jane-doe\\par\}/);
+  assert.match(tex, /Fes, May 6, 2026\\par/);
+  assert.match(tex, /\\textbf\{To the Attention of the Director of Population\}\\\\\nDirectorate of Population\\\\\nMinistry of Health\\\\\nRabat, Morocco\\par/);
+  assert.match(tex, /\\textbf\{Subject: Application for AI Contributor\}\\par/);
+  assert.match(tex, /Dear Director of Population,\\par/);
+  assert.match(tex, /Thank you for your time and consideration\. Yours sincerely,\\par/);
+  assert.match(tex, /\\textbf\{Jane Doe\}\\par\n\\end\{document\}/);
 });
 
 test('a posting that asks for a cover letter gets one attached next to the CV', async () => {
@@ -93,7 +139,8 @@ test('a posting that asks for a cover letter gets one attached next to the CV', 
   assert.equal(d.calls.upload.length, 2);
   assert.match(result.cover_letter_path, /^u1\/[0-9a-f-]{36}-cover-letter\.pdf$/);
   assert.equal(result.cover_letter_name, 'Cover_Letter_Jane_Doe.pdf');
-  assert.match(result.cover_letter_text, /^Dear Hiring Team,/);
+  assert.match(result.cover_letter_text, /^Subject: Application for ML intern\n\nDear Hiring Manager,/);
+  assert.match(result.cover_letter_text, /Thank you for your time and consideration\. Yours sincerely,/);
   assert.equal(result.report.cover_letter.reason, 'asked');
   assert.equal(result.report.cover_letter.model, 'small');
 });
