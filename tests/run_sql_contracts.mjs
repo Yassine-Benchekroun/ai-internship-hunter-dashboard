@@ -83,6 +83,8 @@ try {
   console.log('Application history: frozen file copies for emails and online forms, owner reads, foreign paths refused.');
   await db.exec(await readFile('supabase/tests/model_written_emails.sql', 'utf8'));
   console.log('Model-written emails: drafts, waiting emails (owner words kept), backfill claims and rescoring passed.');
+  await db.exec(await readFile('supabase/tests/autonomous_pipeline.sql', 'utf8'));
+  console.log('Autonomous pipeline: deadline priority, always cover letter, 50/50 sender balancer, review approval and reply dedup passed.');
 } catch (error) {
   console.error({ message: error.message, detail: error.detail, where: error.where });
   process.exitCode = 1;
