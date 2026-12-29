@@ -27,6 +27,7 @@ const sampleJob = {
   attachment_name: 'CV_Yassine.pdf',
   cover_letter_path: 'u1/cl.pdf',
   cover_letter_name: 'Cover_Letter_Yassine.pdf',
+  cover_letter_text: 'Subject: Application for Computer Vision Intern\n\nDear Hiring Manager,\n\nI built a 3D CNN in PyTorch.\n\nThank you for your time and consideration. Yours sincerely,\n\nYassine',
   email_subject: 'Application — Computer Vision Intern',
   email_body: 'Dear Hiring Team,\n\nI built a 3D CNN in PyTorch.\n\nBest,\nYassine',
 };
@@ -74,7 +75,12 @@ test('buildReviewIssueBody builds distinct mobile-friendly issues for email-appl
   assert.match(emailBody, /`email-apply`/);
   assert.match(emailBody, /`hr@acme\.ai`/);
   assert.match(emailBody, /Comment \*\*`approve`\*\*/);
-  assert.match(emailBody, /apply\.html/);
+  assert.match(emailBody, /apply\.html\?download=/);
+  assert.match(emailBody, /CV_Yassine\.pdf\?download=/);
+  assert.match(emailBody, /Cover_Letter_Yassine\.pdf\?download=/);
+  assert.match(emailBody, /### Direct Download Buttons/);
+  assert.match(emailBody, /### Cover Letter Preview/);
+  assert.match(emailBody, /Subject: Application for Computer Vision Intern/);
 
   const formBody = buildReviewIssueBody({
     opportunity: sampleOpp,

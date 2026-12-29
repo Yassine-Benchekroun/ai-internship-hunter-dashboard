@@ -309,16 +309,28 @@ export function buildReviewIssueBody({
   coverLetterFileName = null,
 }) {
   const baseBlob = `https://github.com/${repo}/blob/main/${folderPath}`;
-  const baseRaw = `https://github.com/${repo}/raw/main/${folderPath}`;
+  const baseDownload = `https://github.com/${repo}/raw/refs/heads/main/${folderPath}`;
+  const dlHtmlUrl = `${baseDownload}/apply.html?download=`;
+  const dlCvUrl = `${baseDownload}/${encodeURIComponent(cvFileName)}?download=`;
+  const dlClUrl = coverLetterFileName ? `${baseDownload}/${encodeURIComponent(coverLetterFileName)}?download=` : null;
   const formUrl = opportunity.application_url || applicationFormUrl(opportunity.source_url) || opportunity.source_url || '';
   const recipient = (draft.recipient && EMAIL_RE.test(draft.recipient) ? draft.recipient : null)
     || (opportunity.contact && EMAIL_RE.test(opportunity.contact) ? opportunity.contact : null);
   const subject = job.email_subject || draft.subject || `Application — ${opportunity.position || 'Internship'}`;
-  const body = job.email_body || draft.body || '';
+  const body = String(job.email_body || draft.body || '').replace(/```/g, "'''");
+  const coverLetterText = String(job.cover_letter_text || '').trim().replace(/```/g, "'''");
   const loc = [opportunity.city, opportunity.country].filter((v) => v && v !== 'Unknown').join(', ') || 'Unknown';
   const score = Number.isFinite(opportunity.match_score) ? `${opportunity.match_score}/100` : '—';
   const deadline = opportunity.deadline || 'None listed';
   const ping = mention ? `@${mention} ` : '';
+
+  const buttons = [
+    `[![Download apply.html](https://img.shields.io/badge/Download-apply.html-7c5cff?style=for-the-badge)](${dlHtmlUrl})`,
+    `[![Download CV PDF](https://img.shields.io/badge/Download-CV_PDF-22c55e?style=for-the-badge)](${dlCvUrl})`,
+  ];
+  if (dlClUrl) {
+    buttons.push(`[![Download Cover Letter PDF](https://img.shields.io/badge/Download-Cover_Letter_PDF-0ea5e9?style=for-the-badge)](${dlClUrl})`);
+  }
 
   const lines = [
     `${ping}New tailored application ready for review.`,
@@ -335,14 +347,27 @@ export function buildReviewIssueBody({
       ? `| **Recipient** | \`${recipient || 'Missing'}\` |`
       : `| **Application Form** | ${formUrl || '—'} |`,
     '',
-    '### Files in this private repo',
-    `- **Interactive HTML Workspace (open form + rename & drag PDFs):** [apply.html](${baseBlob}/apply.html) ([raw download](${baseRaw}/apply.html))`,
-    `- **Tailored CV:** [${cvFileName}](${baseBlob}/${encodeURIComponent(cvFileName)})`,
+    '### Direct Download Buttons',
+    buttons.join(' '),
+    '',
+    '| File | Direct Download | View on GitHub |',
+    '|---|---|---|',
+    `| **Interactive HTML Workspace** *(open form, rename & drag PDFs)* | [⬇️ Download apply.html](${dlHtmlUrl}) | [View apply.html](${baseBlob}/apply.html) |`,
+    `| **Tailored CV** | [⬇️ Download ${cvFileName}](${dlCvUrl}) | [View ${cvFileName}](${baseBlob}/${encodeURIComponent(cvFileName)}) |`,
   ];
-  if (coverLetterFileName) {
-    lines.push(`- **Cover Letter:** [${coverLetterFileName}](${baseBlob}/${encodeURIComponent(coverLetterFileName)})`);
+  if (coverLetterFileName && dlClUrl) {
+    lines.push(`| **Cover Letter** | [⬇️ Download ${coverLetterFileName}](${dlClUrl}) | [View ${coverLetterFileName}](${baseBlob}/${encodeURIComponent(coverLetterFileName)}) |`);
   }
   lines.push('');
+  if (coverLetterText) {
+    lines.push(
+      '### Cover Letter Preview',
+      '```text',
+      coverLetterText,
+      '```',
+      ''
+    );
+  }
   if (channel === 'email') {
     lines.push(
       '### Email Preview',
@@ -359,7 +384,7 @@ export function buildReviewIssueBody({
   } else {
     lines.push(
       '### How to apply',
-      `1. Download **[apply.html](${baseRaw}/apply.html)** (or open the PDFs above) to open the form, rename your files, and drag CV + Cover Letter into the upload boxes.`,
+      `1. Click **Download apply.html** above ([direct download](${dlHtmlUrl})) and open it in Chrome/Edge to open the form, rename your files, and drag CV + Cover Letter into the upload boxes.`,
       `2. Direct form link: ${formUrl || '—'}`,
       '3. When submitted, comment **`done`** to close this issue (or **`reject`** to skip).'
     );
@@ -453,7 +478,7 @@ async function main() {
     const requireCoverLetter = profile.cover_letter_mode === 'always';
     const [opps, jobs, drafts, reviews, scheduled] = await Promise.all([
       sbRest(`opportunity_records?select=id,organization,position,city,country,deadline,match_score,contact,source_url,application_status,active&user_id=eq.${userId}&active=eq.true&application_status=eq.not_sent&order=deadline.asc.nullslast,match_score.desc.nullslast&limit=500`),
-      sbRest(`cv_tailor_jobs?select=id,opportunity_id,pdf_path,attachment_name,cover_letter_path,cover_letter_name,email_subject,email_body,email_writer,finished_at&user_id=eq.${userId}&mode=eq.tailor&status=eq.done&order=finished_at.desc&limit=500`),
+      sbRest(`cv_tailor_jobs?select=id,opportunity_id,pdf_path,attachment_name,cover_letter_path,cover_letter_name,cover_letter_text,email_subject,email_body,email_writer,finished_at&user_id=eq.${userId}&mode=eq.tailor&status=eq.done&order=finished_at.desc&limit=500`),
       sbRest(`email_drafts?select=id,opportunity_id,recipient,subject,body&user_id=eq.${userId}&is_current=eq.true&limit=500`),
       sbRest(`application_reviews?select=opportunity_id,status&user_id=eq.${userId}&limit=1000`),
       sbRest(`scheduled_emails?select=opportunity_id,status&user_id=eq.${userId}&status=in.(scheduled,sending,sent)&limit=1000`),
