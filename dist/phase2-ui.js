@@ -32,6 +32,12 @@
     state.approvedProfileSources = Array.isArray(state.approvedProfileSources) ? state.approvedProfileSources : [];
     state.domainRelevanceEnabled = state.domainRelevanceEnabled !== false;
     state.opportunityTypes = Array.isArray(state.opportunityTypes) ? state.opportunityTypes : ['internship', 'research'];
+    state.includePfa = state.includePfa !== false;
+    state.includePfe = state.includePfe === true;
+    var minM = Number(state.durationMinMonths);
+    var maxM = Number(state.durationMaxMonths);
+    state.durationMinMonths = Number.isFinite(minM) ? Math.max(1, Math.min(24, Math.round(minM))) : 2;
+    state.durationMaxMonths = Number.isFinite(maxM) ? Math.max(state.durationMinMonths, Math.min(24, Math.round(maxM))) : Math.max(state.durationMinMonths, 3);
     state.qualityTarget = Number.isFinite(Number(state.qualityTarget)) ? Math.max(0, Math.min(1000, Math.round(Number(state.qualityTarget)))) : 30;
     state.senderIdentityName = typeof state.senderIdentityName === 'string' ? state.senderIdentityName : '';
     (state.opportunities || []).forEach(function (opportunity) {
@@ -617,6 +623,42 @@
     return persistSettings(['daily_opportunity_target'], 'Daily quota updated.');
   }
 
+  function toggleInternshipTrack(track, enabled) {
+    if (window.AIH_requireOwner && !window.AIH_requireOwner()) return;
+    var wasPfa = state.includePfa !== false;
+    var wasPfe = state.includePfe === true;
+    if (track === 'pfa') state.includePfa = Boolean(enabled);
+    if (track === 'pfe') state.includePfe = Boolean(enabled);
+    // Suggest sensible default month ranges when switching cleanly between PFA-only and PFE-only.
+    if (state.includePfa && !state.includePfe && (!wasPfa || wasPfe) && state.durationMinMonths >= 4) {
+      state.durationMinMonths = 2;
+      state.durationMaxMonths = 3;
+    } else if (state.includePfe && !state.includePfa && (!wasPfe || wasPfa) && state.durationMaxMonths <= 3) {
+      state.durationMinMonths = 4;
+      state.durationMaxMonths = 6;
+    }
+    var activeLabel = state.includePfa && state.includePfe
+      ? 'PFA + PFE (' + state.durationMinMonths + '–' + state.durationMaxMonths + ' months)'
+      : state.includePfa
+        ? 'PFA only (' + state.durationMinMonths + '–' + state.durationMaxMonths + ' months)'
+        : state.includePfe
+          ? 'PFE only (' + state.durationMinMonths + '–' + state.durationMaxMonths + ' months)'
+          : 'No PFA/PFE track filter';
+    return persistSettings(['include_pfa', 'include_pfe', 'duration_min_months', 'duration_max_months'], 'Search track saved: ' + activeLabel + '.');
+  }
+
+  function saveInternshipDuration() {
+    if (window.AIH_requireOwner && !window.AIH_requireOwner()) return;
+    var minEl = document.getElementById('phase2-duration-min');
+    var maxEl = document.getElementById('phase2-duration-max');
+    var minM = Math.max(1, Math.min(24, Math.round(Number(minEl ? minEl.value : state.durationMinMonths) || 2)));
+    var maxM = Math.max(1, Math.min(24, Math.round(Number(maxEl ? maxEl.value : state.durationMaxMonths) || 3)));
+    if (maxM < minM) maxM = minM;
+    state.durationMinMonths = minM;
+    state.durationMaxMonths = maxM;
+    return persistSettings(['duration_min_months', 'duration_max_months'], 'Internship duration saved: ' + minM + (minM === maxM ? ' month' + (minM > 1 ? 's' : '') : '–' + maxM + ' months') + '.');
+  }
+
   function saveBackendSettings() {
     if (window.AIH_requireOwner && !window.AIH_requireOwner()) return;
     var countries = document.getElementById('phase2-target-countries');
@@ -663,7 +705,21 @@
       '<div class="setting-row"><div><div class="setting-name">Match threshold</div><div class="setting-help">Top Matches score 70–100. Lower Matches score 0–69.</div></div><span class="pill cyan">Fixed at ' + MATCH_THRESHOLD + '</span></div>' +
       '<div class="setting-row"><div><label for="phase2-daily-quota" class="setting-name">Daily discovery quota</label><div class="setting-help">Required number of new, verified opportunities per day.</div>' + (quotaSummary ? '<div class="setting-help">Last run · ' + esc(quotaSummary) + '</div>' : '') + '</div><select id="phase2-daily-quota" class="select" onchange="saveDailyQuota(this.value)">' + targetOptions.map(function (value) { return '<option value="' + value + '"' + (state.qualityTarget === value ? ' selected' : '') + '>' + value + ' opportunities</option>'; }).join('') + '</select></div>' +
       '<div class="setting-row"><div><div class="setting-name">Domain relevance filter</div><div class="setting-help">Unrelated opportunities are filtered before scoring.</div></div><select id="phase2-domain-relevance" class="select"><option value="enabled" ' + (state.domainRelevanceEnabled ? 'selected' : '') + '>Enabled</option><option value="disabled" ' + (!state.domainRelevanceEnabled ? 'selected' : '') + '>Disabled</option></select></div>' +
-      '<div class="setting-row"><div><div class="setting-name">Opportunity types</div><div class="setting-help">Stored in backend settings and used by future discovery.</div></div><input id="phase2-opportunity-types" class="input" value="' + esc(settingsListInput(state.opportunityTypes)) + '" placeholder="internship, research"/></div></div>' +
+      '<div class="setting-row"><div><div class="setting-name">Opportunity types</div><div class="setting-help">Stored in backend settings and used by future discovery.</div></div><input id="phase2-opportunity-types" class="input" value="' + esc(settingsListInput(state.opportunityTypes)) + '" placeholder="internship, research"/></div>' +
+      '<div class="setting-row phase2-track-row"><div><div class="setting-name">Internship track (PFA / PFE)</div><div class="setting-help">Toggle PFA (short / summer internship) and/or PFE (graduation thesis). Discovery and email search only keep opportunities matching your active selection.</div></div>' +
+      '<div class="phase2-track-toggles">' +
+        '<label class="phase2-switch"><input id="phase2-toggle-pfa" type="checkbox"' + (state.includePfa ? ' checked' : '') + ' onchange="toggleInternshipTrack(\'pfa\', this.checked)"/><span class="phase2-slider"></span><span class="phase2-switch-label">PFA</span></label>' +
+        '<label class="phase2-switch"><input id="phase2-toggle-pfe" type="checkbox"' + (state.includePfe ? ' checked' : '') + ' onchange="toggleInternshipTrack(\'pfe\', this.checked)"/><span class="phase2-slider"></span><span class="phase2-switch-label">PFE</span></label>' +
+      '</div></div>' +
+      (state.includePfa || state.includePfe
+        ? '<div class="setting-row phase2-duration-row" id="phase2-duration-box"><div><div class="setting-name">Duration to search (months)</div><div class="setting-help">Active rule: <strong>' + esc((state.includePfa && state.includePfe ? 'PFA + PFE' : state.includePfa ? 'PFA' : 'PFE') + ' · ' + state.durationMinMonths + (state.durationMinMonths === state.durationMaxMonths ? ' month' + (state.durationMinMonths > 1 ? 's' : '') : '–' + state.durationMaxMonths + ' months')) + '</strong>. Postings outside this duration are filtered out.</div></div>' +
+          '<div class="phase2-duration-inputs">' +
+            '<label>Min <input id="phase2-duration-min" class="input" type="number" min="1" max="24" value="' + esc(state.durationMinMonths) + '" onchange="saveInternshipDuration()"/></label>' +
+            '<label>Max <input id="phase2-duration-max" class="input" type="number" min="1" max="24" value="' + esc(state.durationMaxMonths) + '" onchange="saveInternshipDuration()"/></label>' +
+            '<button type="button" class="btn small primary" onclick="saveInternshipDuration()">Save</button>' +
+          '</div></div>'
+        : '') +
+      '</div>' +
       '<div class="setting-card"><div class="panel-head"><div><h2>Approved sources & countries</h2><div class="panel-kicker">Backend-authoritative values; no choices are invented.</div></div><span class="pill ' + (state.approvedProfileSources.length ? 'cyan' : 'yellow') + '">' + (state.approvedProfileSources.length ? state.approvedProfileSources.length + ' source' + (state.approvedProfileSources.length === 1 ? '' : 's') : 'Sources not configured') + '</span></div>' +
       '<div class="setting-row"><div><div class="setting-name">Target countries</div><div class="setting-help">Leave blank until approved countries are provided.</div></div><textarea id="phase2-target-countries" class="input" rows="3" placeholder="One country per line or comma-separated">' + esc(settingsListInput(state.countries)) + '</textarea></div>' +
       '<div class="setting-row"><div><div class="setting-name">Approved profile sources</div><div class="setting-help">Leave as [] until approved source values are provided. JSON fields: source_type, source_name, source_url.</div></div><textarea id="phase2-approved-sources" class="input" rows="6" spellcheck="false">' + esc(JSON.stringify(state.approvedProfileSources, null, 2)) + '</textarea></div>' +
@@ -845,6 +901,7 @@
     style.textContent += '.phase2-run-health{margin-top:15px}.phase2-run-health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.phase2-run-health-card{border:1px solid var(--line);border-radius:10px;padding:12px;background:rgba(255,255,255,.025)}.phase2-run-health-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.phase2-run-health-card h3{font-size:11px}.phase2-run-health-meta{margin-top:13px;padding-top:10px;border-top:1px solid var(--line)}.phase2-run-health-meta span{display:block;color:var(--muted);font-size:9px;text-transform:uppercase;letter-spacing:.08em}.phase2-run-health-meta strong{display:block;color:var(--text);font-size:11px;margin-top:5px}.phase2-run-health-detail{color:var(--muted);font-size:9px;line-height:1.5;margin-top:10px}@media(max-width:800px){.phase2-run-health-grid{grid-template-columns:1fr}}';
     style.textContent += '.phase2-fact-actions{display:flex;justify-content:flex-end;gap:5px;margin-top:8px}.phase2-fact-origin{display:block;color:var(--faint);font-size:8px;margin-top:8px}@media(max-width:800px){.phase2-fact-actions{justify-content:flex-start}}';
     style.textContent += '.phase2-discovery-action{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}';
+    style.textContent += '.phase2-track-toggles{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.phase2-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:11px;font-weight:700;color:var(--text)}.phase2-switch input{position:absolute;opacity:0;width:1px;height:1px}.phase2-slider{position:relative;width:38px;height:22px;border-radius:999px;background:rgba(255,255,255,.14);border:1px solid var(--line2);transition:background .18s,border-color .18s}.phase2-slider:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#e6edf7;transition:transform .18s}.phase2-switch input:checked+.phase2-slider{background:var(--cyan,#4fd7c7);border-color:var(--cyan,#4fd7c7)}.phase2-switch input:checked+.phase2-slider:after{transform:translateX(16px);background:#07131e}.phase2-duration-inputs{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.phase2-duration-inputs label{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:var(--muted)}.phase2-duration-inputs input{width:64px;text-align:center}';
     document.head.appendChild(style);
   }
 
@@ -865,6 +922,8 @@
   window.saveSenderName = saveSenderName;
   window.saveSenderIdentity = saveSenderIdentity;
   window.saveDailyQuota = saveDailyQuota;
+  window.toggleInternshipTrack = toggleInternshipTrack;
+  window.saveInternshipDuration = saveInternshipDuration;
   window.saveBackendSettings = saveBackendSettings;
   window.openProfileFactEditor = openProfileFactEditor;
   window.saveProfileFact = saveProfileFact;

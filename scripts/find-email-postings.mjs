@@ -22,7 +22,7 @@
 import { writeFile, readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { portfolioText } from '../supabase/functions/sync-profile/core.mjs';
-import { canonicalUrl, countryName, isInternshipTitle, extractDeadlineFromText, verifyJob, scoreOpportunity, prepareMaterials, contentKey } from '../supabase/functions/discover-opportunities/core.mjs';
+import { canonicalUrl, countryName, isInternshipTitle, extractDeadlineFromText, matchesInternshipRules, verifyJob, scoreOpportunity, prepareMaterials, contentKey } from '../supabase/functions/discover-opportunities/core.mjs';
 import { applicationEmailsInText } from '../supabase/functions/discover-opportunities/contact.mjs';
 import { supabaseHeaders } from './send-due-emails.mjs';
 import { askModel } from './tailor-cvs.mjs';
@@ -37,7 +37,22 @@ const MODEL = env.EXTRACT_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
 
 // Searches for pages that ask for a CV by email. One Tavily request each,
 // counted against the same monthly search budget as discovery.
-export const DEFAULT_QUERIES = [
+export const PFA_QUERIES = [
+  '"stage PFA" "intelligence artificielle" "envoyer votre CV" Maroc',
+  '"stage PFA" ("data science" OR "machine learning") "CV" Casablanca OR Rabat',
+  '"stage d\'été" ("intelligence artificielle" OR "deep learning" OR "computer vision") candidature email Maroc',
+  '"stage" ("2 mois" OR "3 mois") ("intelligence artificielle" OR "machine learning" OR "data science") "CV" Maroc',
+  '"stage" ("2 mois" OR "3 mois") ("intelligence artificielle" OR "computer vision") France "envoyer CV"',
+  '"stage" ("intelligence artificielle" OR "computer vision") Inria OR CNRS ("2 mois" OR "3 mois" OR "été") email',
+  '"summer internship" ("machine learning" OR "computer vision" OR "AI") "send your CV" laboratory',
+  '"AI internship" OR "ML internship" ("2 months" OR "3 months" OR "summer") "send your CV" Europe OR France OR Germany',
+  '"machine learning intern" OR "computer vision intern" ("summer" OR "10 weeks" OR "12 weeks") "send your resume" lab',
+  '"Praktikum" ("Machine Learning" OR "Künstliche Intelligenz") ("2 Monate" OR "3 Monate") "Bewerbung" email',
+  '"summer research internship" ("AI" OR "machine learning") "send your CV" ("UAE" OR "Dubai" OR "KAUST" OR "Saudi")',
+  '"prácticas" ("inteligencia artificial" OR "machine learning") ("2 meses" OR "3 meses" OR "verano") "enviar CV" España',
+];
+
+export const PFE_QUERIES = [
   '"stage PFE" "intelligence artificielle" "envoyer votre CV" Maroc',
   '"stage PFE" ("data science" OR "machine learning") "CV à" Casablanca OR Rabat',
   '"stage de fin d\'études" ("deep learning" OR "computer vision") candidature email Maroc',
@@ -51,6 +66,22 @@ export const DEFAULT_QUERIES = [
   '"research internship" ("AI" OR "machine learning") "send your CV" ("UAE" OR "Dubai" OR "KAUST" OR "Saudi")',
   '"prácticas" ("inteligencia artificial" OR "machine learning") "enviar CV" España',
 ];
+
+export const DEFAULT_QUERIES = PFA_QUERIES;
+
+export function buildEmailSearchQueries(settings) {
+  const includePfa = settings?.include_pfa !== false;
+  const includePfe = settings?.include_pfe === true;
+  if (includePfa && !includePfe) return PFA_QUERIES;
+  if (includePfe && !includePfa) return PFE_QUERIES;
+  // Both enabled or both off: interleave PFA and PFE queries up to MAX_QUERIES.
+  const merged = [];
+  for (let i = 0; i < Math.max(PFA_QUERIES.length, PFE_QUERIES.length); i++) {
+    if (PFA_QUERIES[i]) merged.push(PFA_QUERIES[i]);
+    if (PFE_QUERIES[i]) merged.push(PFE_QUERIES[i]);
+  }
+  return merged;
+}
 
 // Hosts whose pages never publish an application address (applications go
 // through the site itself) or that need a sign-in or a bot check.
@@ -94,8 +125,9 @@ export function pageText(html) {
 }
 
 // Cheap checks before the model reads a page.
-export function worthReading(text) {
+export function worthReading(text, settings = null) {
   if (text.length < 200 || !AI_TOPIC.test(text) || !isInternshipTitle(text)) return false;
+  if (settings && !matchesInternshipRules('', text, settings).ok) return false;
   return applicationEmailsInText(text).length > 0;
 }
 
@@ -195,10 +227,12 @@ async function collect() {
   const counts = { searches: 0, pages: 0, read: 0, candidates: 0, already_saved: 0 };
   const errors = new Set();
   const saved = new Set((await db(`opportunity_records?select=source_url&user_id=eq.${userId}&limit=5000`)).map(row => canonicalUrl(row.source_url)));
+  let settings = null;
+  try { settings = await db('rpc/automation_read_settings', { method: 'POST', body: JSON.stringify({ p_user_id: userId }) }); } catch { /* default */ }
   const urls = new Set();
   for (const line of (env.EMAIL_SOURCE_URLS || '').split(/[\s,]+/)) { const url = allowedPageUrl(line); if (url) urls.add(url); }
   const searchKey = env.TAVILY_API_KEY || '';
-  const queries = (env.EMAIL_SEARCH_QUERIES ? env.EMAIL_SEARCH_QUERIES.split('\n') : DEFAULT_QUERIES).map(q => q.trim()).filter(q => q && q.length <= 300).slice(0, MAX_QUERIES);
+  const queries = (env.EMAIL_SEARCH_QUERIES ? env.EMAIL_SEARCH_QUERIES.split('\n') : buildEmailSearchQueries(settings)).map(q => q.trim()).filter(q => q && q.length <= 300).slice(0, MAX_QUERIES);
   if (searchKey) {
     for (const query of queries) {
       try {
@@ -218,7 +252,7 @@ async function collect() {
       if (page.status !== 'fulfilled') { errors.add('page_read_failed'); continue; }
       counts.read++;
       const text = pageText(page.value.html);
-      if (saved.has(page.value.url) || !worthReading(text)) continue;
+      if (saved.has(page.value.url) || !worthReading(text, settings)) continue;
       candidates.push({ url: page.value.url, text: text.slice(0, 20000) });
     }
   }

@@ -26,6 +26,10 @@ const initialState = {
   qualityTarget: 30,
   domainRelevanceEnabled: true,
   opportunityTypes: ['internship', 'research'],
+  includePfa: true,
+  includePfe: false,
+  durationMinMonths: 2,
+  durationMaxMonths: 3,
   approvedProfileSources: [],
   search: '',
   filters: { country: 'All', type: 'All', status: 'All', sort: 'score' },
@@ -55,12 +59,18 @@ function normalizeSettings(state) {
   const providerConnectionStatus = ['not_connected', 'connected', 'revoked', 'error'].includes(state.providerConnectionStatus)
     ? state.providerConnectionStatus
     : 'not_connected';
+  const minM = Number.isFinite(Number(state.durationMinMonths)) ? Math.max(1, Math.min(24, Math.round(Number(state.durationMinMonths)))) : 2;
+  const maxM = Number.isFinite(Number(state.durationMaxMonths)) ? Math.max(minM, Math.min(24, Math.round(Number(state.durationMaxMonths)))) : Math.max(minM, 3);
   return {
     threshold: initialState.threshold,
     qualityTarget: Number.isFinite(Number(state.qualityTarget)) ? Math.max(0, Math.min(1000, Math.round(Number(state.qualityTarget)))) : 30,
     domainRelevanceEnabled: state.domainRelevanceEnabled !== false,
     countries: stringList(state.countries),
     opportunityTypes: stringList(state.opportunityTypes, initialState.opportunityTypes),
+    includePfa: state.includePfa !== false,
+    includePfe: state.includePfe === true,
+    durationMinMonths: minM,
+    durationMaxMonths: maxM,
     approvedProfileSources: approvedSources(state.approvedProfileSources),
     connectedEmail: typeof state.connectedEmail === 'string' ? state.connectedEmail.trim() : null,
     senderIdentityName: typeof state.senderIdentityName === 'string' ? state.senderIdentityName.trim() : null,

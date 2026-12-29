@@ -1,6 +1,6 @@
 import { authorizeSchedule, beginRun, finishRun, ScheduleError, errorResponse, corsHeaders } from "../_shared/schedule.ts";
 import { fetchText, normalizedSources, sourceKey } from "../sync-profile/core.mjs";
-import { canonicalUrl, jsonLdJobs, verifyJob, scoreOpportunity, prepareMaterials, contentKey } from "./core.mjs";
+import { canonicalUrl, jsonLdJobs, verifyJob, scoreOpportunity, prepareMaterials, contentKey, adaptSearchQueryForTrack } from "./core.mjs";
 import { boardFeedKind, boardFeedJobs, greenhousePostingEndpoint, greenhousePostingJob } from "./board-feeds.mjs";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: corsHeaders });
@@ -94,8 +94,8 @@ type Searcher = (query: string, key: string, timeoutMs: number) => Promise<unkno
 
 export async function* candidateSources(config: any, errors: string[],
   options: { deadline: number; searchKey?: string; retryUrls?: string[]; searcher?: Searcher; now?: () => number;
-    reserveSearch?: () => Promise<{ allowed: boolean }> }) {
-  const { deadline, searchKey: key, retryUrls = [], searcher = tavilySearch, now = Date.now, reserveSearch } = options;
+    reserveSearch?: () => Promise<{ allowed: boolean }>; settings?: any }) {
+  const { deadline, searchKey: key, retryUrls = [], searcher = tavilySearch, now = Date.now, reserveSearch, settings } = options;
   const visited = new Set<string>();
   const direct: CandidateSource[] = [];
   for (const entry of config.approved_search_sources ?? []) {
@@ -117,7 +117,9 @@ export async function* candidateSources(config: any, errors: string[],
   }
   yield direct;
 
-  const queries = (config.search_queries ?? []).filter((q: unknown) => typeof q === "string" && q.length > 0 && q.length <= 300);
+  const queries = (config.search_queries ?? [])
+    .filter((q: unknown) => typeof q === "string" && q.length > 0 && q.length <= 300)
+    .map((q: string) => adaptSearchQueryForTrack(q, settings));
   if (!queries.length) {
     if (!direct.length) errors.push("approved_search_configuration_unavailable");
     return;
@@ -343,6 +345,7 @@ export async function handleDiscovery(request: Request): Promise<Response> {
       searchKey: Deno.env.get("TAVILY_API_KEY"),
       retryUrls,
       reserveSearch,
+      settings,
     });
     const priorPostings = dryRunHistory(history);
     const seen = new Set<string>();

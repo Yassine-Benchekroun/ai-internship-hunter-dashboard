@@ -104,7 +104,7 @@ const coreUrl = new URL('../supabase/functions/discover-opportunities/core.mjs',
 const boardFeedsUrl = new URL('../supabase/functions/discover-opportunities/board-feeds.mjs', import.meta.url).href;
 const profileCoreUrl = new URL('../supabase/functions/sync-profile/core.mjs', import.meta.url).href;
 const boundaries = await import(`data:text/javascript;base64,${Buffer.from(`
-import {canonicalUrl,verifyJob,jsonLdJobs,scoreOpportunity,prepareMaterials,contentKey} from ${JSON.stringify(coreUrl)};
+import {canonicalUrl,verifyJob,jsonLdJobs,scoreOpportunity,prepareMaterials,contentKey,adaptSearchQueryForTrack} from ${JSON.stringify(coreUrl)};
 import {boardFeedKind,boardFeedJobs,greenhousePostingEndpoint,greenhousePostingJob} from ${JSON.stringify(boardFeedsUrl)};
 import {normalizedSources,sourceKey} from ${JSON.stringify(profileCoreUrl)};
 const corsHeaders = {};

@@ -506,12 +506,20 @@
     target = Math.max(0, Math.min(1000, Math.round(target)));
     var countries = backendSettingsLoaded ? settingsStringList(state.countries) : [];
     var sources = backendSettingsLoaded ? approvedProfileSources(state.approvedProfileSources) : [];
+    var minM = Number(state.durationMinMonths);
+    var maxM = Number(state.durationMaxMonths);
+    minM = Number.isFinite(minM) ? Math.max(1, Math.min(24, Math.round(minM))) : 2;
+    maxM = Number.isFinite(maxM) ? Math.max(minM, Math.min(24, Math.round(maxM))) : Math.max(minM, 3);
     return {
       user_id: bridgeUser.id,
       daily_opportunity_target: target,
       domain_relevance_enabled: state.domainRelevanceEnabled !== false,
       target_countries: countries,
       opportunity_types: settingsStringList(state.opportunityTypes, ['internship', 'research']),
+      include_pfa: state.includePfa !== false,
+      include_pfe: state.includePfe === true,
+      duration_min_months: minM,
+      duration_max_months: maxM,
       approved_profile_sources: sources,
       sender_identity_email: state.connectedEmail || null,
       sender_identity_name: state.senderIdentityName || null
@@ -671,6 +679,12 @@
       state.countries = settingsStringList(result.data.target_countries);
       state.domainRelevanceEnabled = result.data.domain_relevance_enabled !== false;
       state.opportunityTypes = settingsStringList(result.data.opportunity_types);
+      state.includePfa = result.data.include_pfa !== false;
+      state.includePfe = result.data.include_pfe === true;
+      var loadedMin = Number(result.data.duration_min_months);
+      var loadedMax = Number(result.data.duration_max_months);
+      state.durationMinMonths = Number.isFinite(loadedMin) ? Math.max(1, Math.min(24, Math.round(loadedMin))) : 2;
+      state.durationMaxMonths = Number.isFinite(loadedMax) ? Math.max(state.durationMinMonths, Math.min(24, Math.round(loadedMax))) : Math.max(state.durationMinMonths, 3);
       state.approvedProfileSources = approvedProfileSources(result.data.approved_profile_sources);
       state.providerConnectionStatus = providerStatus(result.data.provider_connection_status);
       state.emailProviderConnected = state.providerConnectionStatus === 'connected';

@@ -7,7 +7,174 @@ const text = (value, max = 12000) => typeof value === 'string' ? portfolioText(v
 const list = value => Array.isArray(value) ? value : value == null ? [] : [value];
 const countryNames = { US: 'United States', USA: 'United States', FR: 'France', DE: 'Germany', ES: 'Spain', AE: 'United Arab Emirates', SA: 'Saudi Arabia', CN: 'China', JP: 'Japan', MA: 'Morocco', MAR: 'Morocco', MAROC: 'Morocco', MOROCCO: 'Morocco', 'المغرب': 'Morocco' };
 export const countryName = value => countryNames[text(value).toUpperCase()] ?? text(value);
-export const isInternshipTitle = title => /\b(?:intern(?:ship)?|stages?|stagiaires?|pfe|projet de fin d['’]études?|praktikum|research assistant|research opportunity|visiting student)\b/i.test(title);
+export const isInternshipTitle = title => /\b(?:intern(?:ship)?|stages?|stagiaires?|pfa|projet de fin d['’]ann[eé]e|pfe|projet de fin d['’][eé]tudes?|praktikum|pr[aá]cticas|research assistant|research opportunity|visiting student)\b/i.test(title);
+
+const PFE_TRACK_RE = /\b(?:stage\s+pfe|pfe|projet\s+de\s+fin\s+d['’][eé]tudes?|stage\s+(?:de\s+)?fin\s+d['’][eé]tudes?|end[- ]of[- ]studies\s+intern(?:ship)?|graduation\s+intern(?:ship)?|master['’]?s?\s+thesis|th[eè]se\s+de\s+master|m[eé]moire\s+de\s+fin\s+d['’][eé]tudes?|stage\s+m2|m2\s+intern(?:ship)?|bac\s*\+\s*5\s+pfe|alternance|apprentissage|apprenticeship|phd\s+intern(?:ship)?|ph\.d\.?\s+intern(?:ship)?|doctoral\s+intern(?:ship)?|pre[- ]?doc(?:toral)?\s+intern(?:ship)?)\b/i;
+const PFA_TRACK_RE = /\b(?:stage\s+pfa|pfa|projet\s+de\s+fin\s+d['’]ann[eé]e|stage\s+d['’]application|stage\s+technique|stage\s+d['’][eé]t[eé]|stage\s+d['’]initiation|stage\s+ouvrier|summer\s+intern(?:ship)?|short[- ]term\s+intern(?:ship)?|undergraduate\s+intern(?:ship)?)\b/i;
+const EXPERIENCE_AFTER_RE = /^\s*(?:of\s+)?(?:work\s+|industry\s+|professional\s+|relevant\s+|hands[- ]on\s+|prior\s+|practical\s+)?(?:experience|exp[eé]rience|erfahrung|experiencia|before\s+graduation|until\s+graduation|prior\s+to\s+graduation|post[- ]graduation|after\s+graduation)/i;
+const EXPERIENCE_BEFORE_RE = /(?:at\s+least|minimum\s+of|with|have|having|requires?|required|plus|over|\+)\s*$/i;
+const DURATION_CONTEXT_BEFORE_RE = /\b(?:duration|dur[eé]e|length|period|p[eé]riode|for|de|pour|von|duraci[oó]n|lasting|lasts|runs?\s+for|internship\s+of|stage\s+de|stage\s+d['’]une\s+dur[eé]e\s+de|minimum|min\.?|at\s+least|au\s+moins|up\s+to|maximum|max\.?|between|entre|disponible\s+pour)\s*:?\s*$/i;
+const DURATION_CONTEXT_AFTER_RE = /^\s*(?:internship|intern\b|stage|praktikum|pr[aá]cticas|full[- ]time|temps\s+plein|minimum|min\.?|maximum|max\.?|starting|d[eè]s|à\s+partir|beginning|from|in\s+summer|en\s+[eé]t[eé]|program|programme|placement|fellowship|contract|contrat)/i;
+
+// Extracts explicit internship duration in months ({ min, max, inferred }) from
+// posting title/description, ignoring unrelated phrases like "2 years of experience".
+export function extractDurationMonths(rawText) {
+  const source = String(rawText ?? '');
+  if (!source) return null;
+
+  const isExperiencePhrase = (startIdx, endIdx) => {
+    const after = source.slice(endIdx, endIdx + 60);
+    if (EXPERIENCE_AFTER_RE.test(after)) return true;
+    const before = source.slice(Math.max(0, startIdx - 45), startIdx);
+    if (/\b(?:experience|exp[eé]rience|erfahrung|experiencia)\b/i.test(before) && EXPERIENCE_BEFORE_RE.test(before)) return true;
+    return false;
+  };
+
+  // 1. Month range: "2 to 3 months", "2-3 months", "2 à 3 mois", "4–6 Monate", "2 a 3 meses"
+  const monthRangeRe = /\b(\d{1,2})\s*(?:-|–|—|to|[àa]|bis)\s*(\d{1,2})\s*(?:months?|mois|monaten?|meses)\b/gi;
+  let m;
+  while ((m = monthRangeRe.exec(source))) {
+    if (isExperiencePhrase(m.index, m.index + m[0].length)) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a >= 1 && b >= a && b <= 24) return { min: a, max: b, inferred: false };
+  }
+
+  // 2. Week range: "8-12 weeks", "10 to 12 weeks", "8 à 12 semaines"
+  const weekRangeRe = /\b(\d{1,2})\s*(?:-|–|—|to|[àa]|bis)\s*(\d{1,2})\s*(?:weeks?|semaines?|wochen?|semanas?)\b/gi;
+  while ((m = weekRangeRe.exec(source))) {
+    if (isExperiencePhrase(m.index, m.index + m[0].length)) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a >= 3 && b >= a && b <= 60) {
+      return { min: Math.round((a / 4.33) * 10) / 10, max: Math.round((b / 4.33) * 10) / 10, inferred: false };
+    }
+  }
+
+  // 3. Minimum / maximum single months: "minimum 6 months", "at least 4 months", "6 mois minimum"
+  const minMonthRe = /\b(?:minimum(?:\s+of)?|at\s+least|au\s+moins|mindestens|m[ií]nimo(?:\s+de)?)\s+(\d{1,2})\s*(?:months?|mois|monaten?|meses)\b|\b(\d{1,2})\s*(?:months?|mois|monaten?|meses)\s*(?:minimum|min\.?|or\s+more|ou\s+plus|\+)/gi;
+  while ((m = minMonthRe.exec(source))) {
+    if (isExperiencePhrase(m.index, m.index + m[0].length)) continue;
+    const n = Number(m[1] || m[2]);
+    if (n >= 1 && n <= 24) return { min: n, max: 24, inferred: false };
+  }
+
+  const maxMonthRe = /\b(?:up\s+to|maximum(?:\s+of)?|jusqu['’][àa]|maximal|m[aá]ximo(?:\s+de)?)\s+(\d{1,2})\s*(?:months?|mois|monaten?|meses)\b/gi;
+  while ((m = maxMonthRe.exec(source))) {
+    if (isExperiencePhrase(m.index, m.index + m[0].length)) continue;
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 24) return { min: 1, max: n, inferred: false };
+  }
+
+  // 4. Single month count: "6 months", "3-month internship", "durée : 2 mois", "6 mois"
+  const singleMonthRe = /\b(\d{1,2})\s*[- ]?(?:months?|mois|monaten?|meses)\b/gi;
+  while ((m = singleMonthRe.exec(source))) {
+    const start = m.index, end = m.index + m[0].length;
+    if (isExperiencePhrase(start, end)) continue;
+    const n = Number(m[1]);
+    if (n < 1 || n > 24) continue;
+    const before = source.slice(Math.max(0, start - 50), start);
+    const after = source.slice(end, end + 45);
+    const hyphenated = m[0].includes('-');
+    if (hyphenated || DURATION_CONTEXT_BEFORE_RE.test(before) || DURATION_CONTEXT_AFTER_RE.test(after)) {
+      return { min: n, max: n, inferred: false };
+    }
+  }
+
+  // 5. Single week count: "10-week internship", "12 weeks"
+  const singleWeekRe = /\b(\d{1,2})\s*[- ]?(?:weeks?|semaines?|wochen?|semanas?)\b/gi;
+  while ((m = singleWeekRe.exec(source))) {
+    const start = m.index, end = m.index + m[0].length;
+    if (isExperiencePhrase(start, end)) continue;
+    const w = Number(m[1]);
+    if (w < 3 || w > 60) continue;
+    const before = source.slice(Math.max(0, start - 50), start);
+    const after = source.slice(end, end + 45);
+    const hyphenated = m[0].includes('-');
+    if (hyphenated || DURATION_CONTEXT_BEFORE_RE.test(before) || DURATION_CONTEXT_AFTER_RE.test(after)) {
+      const mo = Math.round((w / 4.33) * 10) / 10;
+      return { min: mo, max: mo, inferred: false };
+    }
+  }
+
+  // 6. Explicit 1-year / 12-month internship or alternance
+  const oneYearRe = /\b(?:1[- ]year|one[- ]year|12[- ]months?|1\s+an)\s+(?:internship|intern\b|stage|co-?op|placement|programme|program|alternance)\b/i;
+  if (oneYearRe.test(source)) return { min: 12, max: 12, inferred: false };
+
+  // 7. Summer internship / stage d'été without explicit duration -> typically 2-3 months
+  if (/\b(?:summer(?:\s+20\d{2})?\s+(?:[A-Za-z0-9/+-]+\s+){0,4}intern(?:ship)?|stage\s+d['’][eé]t[eé])\b/i.test(source)) {
+    return { min: 2, max: 3, inferred: true };
+  }
+
+  return null;
+}
+
+export function classifyInternshipTrack(title, description = '') {
+  const combined = `${title || ''}\n${description || ''}`;
+  const isPfe = PFE_TRACK_RE.test(combined);
+  const isPfa = PFA_TRACK_RE.test(combined);
+  const duration = extractDurationMonths(combined);
+  return { isPfa, isPfe, duration };
+}
+
+// Evaluates a posting against user_settings.include_pfa / include_pfe and
+// duration_min_months / duration_max_months.
+export function matchesInternshipRules(title, description, settings) {
+  if (!settings || (typeof settings.include_pfa !== 'boolean' && typeof settings.include_pfe !== 'boolean')) {
+    return { ok: true };
+  }
+  const includePfa = settings.include_pfa === true;
+  const includePfe = settings.include_pfe === true;
+  if (!includePfa && !includePfe) return { ok: true };
+
+  const minMonths = Number.isFinite(Number(settings.duration_min_months)) ? Math.max(1, Math.min(24, Number(settings.duration_min_months))) : (includePfa && !includePfe ? 2 : 4);
+  const maxMonths = Number.isFinite(Number(settings.duration_max_months)) ? Math.max(minMonths, Math.min(24, Number(settings.duration_max_months))) : (includePfa && !includePfe ? 3 : 6);
+
+  const { isPfa, isPfe, duration } = classifyInternshipTrack(title, description);
+
+  if (includePfa && !includePfe && isPfe && !isPfa) {
+    return { ok: false, reason: 'track_not_configured' };
+  }
+  if (includePfe && !includePfa && isPfa && !isPfe) {
+    return { ok: false, reason: 'track_not_configured' };
+  }
+
+  if (duration) {
+    // Allow 0.35 month tolerance for week-to-month conversions (e.g. 8 weeks = 1.8m matches 2-3m; 12 weeks = 2.8m matches 2-3m).
+    const tol = 0.35;
+    const overlaps = duration.max >= (minMonths - tol) && duration.min <= (maxMonths + tol);
+    if (!overlaps) return { ok: false, reason: 'duration_not_configured' };
+  }
+
+  return { ok: true, isPfa, isPfe, duration };
+}
+
+export function adaptSearchQueryForTrack(query, settings) {
+  const q = String(query || '').trim();
+  if (!q || !settings) return q;
+  const includePfa = settings.include_pfa === true;
+  const includePfe = settings.include_pfe === true;
+  if (!includePfa && !includePfe) return q;
+  const minM = Math.max(1, Math.min(24, Math.round(Number(settings.duration_min_months) || (includePfa && !includePfe ? 2 : 4))));
+  const maxM = Math.max(minM, Math.min(24, Math.round(Number(settings.duration_max_months) || (includePfa && !includePfe ? 3 : 6))));
+
+  let out = q;
+  if (includePfa && !includePfe) {
+    out = out.replace(/"stage PFE"/gi, '"stage PFA" OR "stage d\'été"');
+    out = out.replace(/"stage de fin d'études"/gi, '"stage PFA" OR "stage technique"');
+    out = out.replace(/"stage M2"/gi, '"stage"');
+    if (!/\b(?:pfa|summer|mois|months?|weeks?)\b/i.test(out)) {
+      const hint = minM === maxM ? `"${minM} months"` : `("summer" OR "${minM} months" OR "${maxM} months")`;
+      if (out.length + hint.length + 1 <= 300) out = `${out} ${hint}`;
+    }
+  } else if (includePfe && !includePfa) {
+    out = out.replace(/"stage PFA"/gi, '"stage PFE"');
+    out = out.replace(/"stage d'été"/gi, '"stage PFE"');
+    if (!/\b(?:pfe|mois|months?)\b/i.test(out)) {
+      const hint = minM === maxM ? `"${minM} months"` : `("${minM} months" OR "${maxM} months")`;
+      if (out.length + hint.length + 1 <= 300) out = `${out} ${hint}`;
+    }
+  }
+  return out.slice(0, 300);
+}
 
 const DEADLINE_MONTHS = new Map([
   ['jan', 1], ['january', 1], ['janvier', 1], ['janv', 1], ['januar', 1], ['enero', 1],
@@ -150,6 +317,8 @@ export function verifyJob(job, sourceUrl, settings, now = new Date()) {
   if (!domain.test(`${position} ${description}`) || !isIntern || unrelatedRole) return { rejected: 'domain_irrelevant' };
   const opportunityType = isResearch ? 'research' : 'internship';
   if (!settings.opportunity_types?.includes(opportunityType)) return { rejected: 'type_not_configured' };
+  const trackRule = matchesInternshipRules(position, description, settings);
+  if (!trackRule.ok) return { rejected: trackRule.reason };
   const locations = list(job.jobLocation).filter(item => item && typeof item === 'object')
     .map(item => item.address).filter(address => address && typeof address === 'object').map(postingAddress);
   const countries = locations.map(item => countryName(typeof item.addressCountry === 'object' ? item.addressCountry?.name : item.addressCountry)).filter(Boolean);
