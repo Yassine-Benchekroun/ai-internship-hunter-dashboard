@@ -7,6 +7,7 @@ import {
   deadlineUrgency,
   processReadyCandidate,
   sanitizePdfName,
+  normalizeExternalUrl,
 } from '../scripts/publish-inbox-reviews.mjs';
 
 const sampleOpp = {
@@ -54,9 +55,14 @@ test('renderApplicationPackHtml creates self-contained workspace with rename, dr
   assert.match(html, /id="drag-cv" draggable="true"/);
   assert.match(html, /id="drag-cl" draggable="true"/);
   assert.match(html, /DownloadURL/);
-  assert.match(html, /Open Application Form \(Side-by-Side Window\)/);
+  assert.match(html, /Open Application Form/);
   assert.match(html, /https:\/\/jobs\.lever\.co\/acme\/12345\/apply/);
   assert.ok(html.includes(cvB64) && html.includes(clB64));
+
+  // Schemeless URLs (like artificialintelligencejobs.co.uk/jobs/...) must get https://
+  assert.equal(normalizeExternalUrl('artificialintelligencejobs.co.uk/jobs/ai-intern'), 'https://artificialintelligencejobs.co.uk/jobs/ai-intern');
+  assert.equal(normalizeExternalUrl('jobs.lever.co/acme/123'), 'https://jobs.lever.co/acme/123/apply');
+  assert.equal(normalizeExternalUrl('javascript:alert(1)'), '');
 });
 
 test('buildReviewIssueBody builds distinct mobile-friendly issues for email-apply and form-apply', () => {

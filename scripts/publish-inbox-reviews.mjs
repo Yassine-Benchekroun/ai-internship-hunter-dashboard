@@ -34,6 +34,25 @@ export function sanitizePdfName(name, fallback) {
   return `${cleaned || fallback.replace(/\.pdf$/i, '')}.pdf`;
 }
 
+export function normalizeExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^(?:javascript|data|vbscript|file):/i.test(s)) return '';
+  const withScheme = /^https?:\/\//i.test(s)
+    ? s
+    : /^[a-z0-9.-]+\.[a-z]{2,}(?:\/|\?|#|$)/i.test(s)
+      ? `https://${s}`
+      : '';
+  if (!withScheme) return '';
+  try {
+    const u = new URL(withScheme);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return applicationFormUrl(u.href) || u.href;
+  } catch {
+    return '';
+  }
+}
+
 export function parseApprovalCommand(commentBody) {
   const firstLine = String(commentBody ?? '').trim().split(/\r?\n/)[0].trim().toLowerCase();
   if (/^\/?(?:approve|approved|yes|send)\b/.test(firstLine)) return 'approve';
@@ -73,7 +92,7 @@ export function renderApplicationPackHtml({
   const loc = [opportunity.city, opportunity.country].filter((v) => v && v !== 'Unknown').join(', ') || 'Location not listed';
   const score = Number.isFinite(opportunity.match_score) ? `${opportunity.match_score}/100` : '—';
   const dl = deadlineUrgency(opportunity.deadline, now);
-  const formUrl = opportunity.application_url || applicationFormUrl(opportunity.source_url) || opportunity.source_url || '';
+  const formUrl = normalizeExternalUrl(opportunity.application_url) || normalizeExternalUrl(opportunity.source_url);
   const recipient = (draft.recipient && EMAIL_RE.test(draft.recipient) ? draft.recipient : null)
     || (opportunity.contact && EMAIL_RE.test(opportunity.contact) ? opportunity.contact : '');
   const subject = job.email_subject || draft.subject || `Application — ${pos}`;
@@ -154,13 +173,15 @@ export function renderApplicationPackHtml({
 
   ${formUrl ? `<div class="card" style="margin-bottom:18px">
     <h2>1. Application Website</h2>
-    <p class="hint">Open the application form side-by-side so you can drag your renamed CV and Cover Letter pills straight into the upload boxes (or click Download to pick them from your Downloads folder).</p>
+    <p class="hint">Open the application form in a new tab (mobile) or side-by-side window (desktop), then rename &amp; drag or download your CV and Cover Letter below.</p>
+    <input type="text" id="form-url-input" value="${escHtml(formUrl)}" readonly style="margin-bottom:10px;font-size:0.86rem;color:#c7d2fe"/>
     <div class="row">
-      <button type="button" class="btn primary" id="open-form-btn">Open Application Form (Side-by-Side Window)</button>
-      <a class="btn" href="${escHtml(formUrl)}" target="_blank" rel="noopener noreferrer">Open in New Tab</a>
+      <a class="btn primary" href="${escHtml(formUrl)}" target="_blank" rel="noopener noreferrer" id="open-tab-link">Open Application Form</a>
+      <button type="button" class="btn" id="open-form-btn">Side-by-Side Window (Desktop)</button>
+      <button type="button" class="btn" data-copy="form-url-input">Copy Link</button>
       <button type="button" class="btn" id="toggle-site-frame">Try Embedded View Below</button>
     </div>
-    <p class="hint" id="frame-note" style="margin-top:8px;display:none">If the box below stays blank or says "refused to connect", this company blocks embedded frames — use the Side-by-Side Window button above.</p>
+    <p class="hint" id="frame-note" style="margin-top:8px;display:none">Note: Many job portals (Greenhouse, Lever, Workday, Apple, etc.) block embedded frames for security. If the box below stays blank or says "refused to connect", tap <strong>Open Application Form</strong> above.</p>
     <iframe id="site-frame" class="site-frame" sandbox="allow-forms allow-scripts allow-same-origin allow-popups"></iframe>
   </div>` : ''}
 
@@ -268,7 +289,8 @@ wirePdfCard({ base64: PACK.coverLetterBase64, defaultName: PACK.clDefaultName, i
 const openFormBtn = document.getElementById('open-form-btn');
 if (openFormBtn && PACK.formUrl) {
   openFormBtn.addEventListener('click', () => {
-    window.open(PACK.formUrl, 'aih_apply_form', 'width=960,height=900,left=520,top=40,noopener');
+    const win = window.open(PACK.formUrl, 'aih_apply_form', 'width=960,height=900,left=520,top=40,noopener');
+    if (!win) window.location.href = PACK.formUrl;
   });
 }
 const toggleSite = document.getElementById('toggle-site-frame');
@@ -314,7 +336,7 @@ export function buildReviewIssueBody({
   const dlHtmlUrl = downloadUrls.html || `${baseDownload}/apply.html?download=`;
   const dlCvUrl = downloadUrls.cv || `${baseDownload}/${encodeURIComponent(cvFileName)}?download=`;
   const dlClUrl = coverLetterFileName ? (downloadUrls.coverLetter || `${baseDownload}/${encodeURIComponent(coverLetterFileName)}?download=`) : null;
-  const formUrl = opportunity.application_url || applicationFormUrl(opportunity.source_url) || opportunity.source_url || '';
+  const formUrl = normalizeExternalUrl(opportunity.application_url) || normalizeExternalUrl(opportunity.source_url);
   const recipient = (draft.recipient && EMAIL_RE.test(draft.recipient) ? draft.recipient : null)
     || (opportunity.contact && EMAIL_RE.test(opportunity.contact) ? opportunity.contact : null);
   const subject = job.email_subject || draft.subject || `Application — ${opportunity.position || 'Internship'}`;
