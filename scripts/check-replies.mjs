@@ -592,12 +592,19 @@ async function main() {
       seenBySlot.get(slot).add(String(ev.message_uid));
     }
 
+    const allUserAddrs = new Map(
+      userAccounts.map((a) => [String(a.email_address || '').trim().toLowerCase(), Number(a.slot)])
+    );
+
     for (const acc of userAccounts) {
       const cfg = imapConfig(acc.slot);
       if (!cfg) continue;
       // Enforce same mailbox-ownership guard as send-due-emails.mjs.
-      if (cfg.address !== String(acc.email_address || '').trim().toLowerCase()) {
-        errors.add('sender_not_authorized');
+      const dbAddr = String(acc.email_address || '').trim().toLowerCase();
+      if (cfg.address !== dbAddr) {
+        if (allUserAddrs.has(cfg.address)) errors.add('sender_slots_swapped');
+        else if (extractEmailAddress(cfg.address) === dbAddr) errors.add(`sender_slot_${acc.slot}_has_display_name`);
+        else errors.add(`sender_slot_${acc.slot}_mismatch`);
         continue;
       }
 
