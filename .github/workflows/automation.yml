@@ -41,6 +41,13 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --omit=dev
+      - name: Publish ready applications (auto-send or private phone review)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          INBOX_REPO: ${{ secrets.INBOX_REPO }}
+          INBOX_TOKEN: ${{ secrets.INBOX_TOKEN }}
+        run: node scripts/publish-inbox-reviews.mjs
       - name: Send due emails
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

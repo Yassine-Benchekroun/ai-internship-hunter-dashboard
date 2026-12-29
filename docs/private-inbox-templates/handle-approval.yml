@@ -1,0 +1,105 @@
+name: Handle phone approval
+
+# Place this file in your PRIVATE inbox repository at:
+#   .github/workflows/handle-approval.yml
+#
+# Required Actions Secrets on the private repo:
+# - SUPABASE_URL
+# - SUPABASE_SERVICE_ROLE_KEY
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  decide:
+    # Only the repository owner can approve, reject, or mark an application done.
+    if: github.event.comment.user.login == github.repository_owner && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      COMMENT_BODY: ${{ github.event.comment.body }}
+    steps:
+      - name: Process owner command
+        run: |
+          node - <<'EOF'
+          const firstLine = (process.env.COMMENT_BODY || '').trim().split(/\r?\n/)[0].trim().toLowerCase();
+          let cmd = null;
+          if (/^\/?(?:approve|approved|yes|send)\b/.test(firstLine)) cmd = 'approve';
+          else if (/^\/?(?:reject|rejected|skip|no|cancel)\b/.test(firstLine)) cmd = 'reject';
+          else if (/^\/?(?:done|applied|submitted)\b/.test(firstLine)) cmd = 'done';
+          if (!cmd) { console.log('No approval command in comment; ignored.'); process.exit(0); }
+
+          const base = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+          const key = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+          const repo = process.env.REPO;
+          const issue = Number(process.env.ISSUE_NUMBER);
+          const sbHeaders = { apikey: key, 'Content-Type': 'application/json', ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
+          const ghHeaders = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, 'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28' };
+
+          async function replyAndClose(message, finalLabel) {
+            await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/comments`, {
+              method: 'POST', headers: ghHeaders, body: JSON.stringify({ body: message })
+            });
+            await fetch(`https://api.github.com/repos/${repo}/issues/${issue}`, {
+              method: 'PATCH', headers: ghHeaders, body: JSON.stringify({ state: 'closed' })
+            });
+            await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/labels/pending-approval`, {
+              method: 'DELETE', headers: ghHeaders
+            }).catch(() => {});
+            if (finalLabel) {
+              await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/labels`, {
+                method: 'POST', headers: ghHeaders, body: JSON.stringify({ labels: [finalLabel] })
+              });
+            }
+          }
+
+          if (cmd === 'done') {
+            const rows = await (await fetch(`${base}/rest/v1/application_reviews?github_repo=eq.${encodeURIComponent(repo)}&github_issue_number=eq.${issue}&select=id,opportunity_id`, { headers: sbHeaders })).json();
+            if (Array.isArray(rows) && rows[0]) {
+              await fetch(`${base}/rest/v1/application_reviews?id=eq.${rows[0].id}`, {
+                method: 'PATCH', headers: sbHeaders, body: JSON.stringify({ status: 'approved', decided_at: new Date().toISOString() })
+              });
+              await fetch(`${base}/rest/v1/opportunity_records?id=eq.${rows[0].opportunity_id}`, {
+                method: 'PATCH', headers: sbHeaders, body: JSON.stringify({ application_status: 'sent', sent: true, sent_date: new Date().toISOString().slice(0, 10) })
+              });
+              await replyAndClose('✅ Marked as applied! Closed this review.', 'approved');
+            } else {
+              await replyAndClose('ℹ️ Closed (no pending review record matched).', null);
+            }
+            process.exit(0);
+          }
+
+          const res = await fetch(`${base}/rest/v1/rpc/automation_decide_review`, {
+            method: 'POST',
+            headers: sbHeaders,
+            body: JSON.stringify({ p_repo: repo, p_issue_number: issue, p_decision: cmd })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/comments`, {
+              method: 'POST', headers: ghHeaders, body: JSON.stringify({ body: `⚠️ Supabase error (${res.status}). Please retry.` })
+            });
+            process.exit(1);
+          }
+
+          if (cmd === 'reject' && data.updated) {
+            await replyAndClose('❌ Skipped this opportunity.', 'rejected');
+          } else if (cmd === 'approve' && data.updated) {
+            const r = data.result || {};
+            await replyAndClose(`✅ Approved! Scheduled on **Sender ${r.sender_slot}** (\`${r.sender_address || ''}\`) for **${r.send_at || 'next send window'}**.`, 'approved');
+          } else {
+            const reason = data?.result?.reason || data?.reason || 'unknown';
+            await fetch(`https://api.github.com/repos/${repo}/issues/${issue}/comments`, {
+              method: 'POST', headers: ghHeaders, body: JSON.stringify({ body: `⚠️ Could not process \`${cmd}\`: \`${reason}\`.` })
+            });
+          }
+          EOF
