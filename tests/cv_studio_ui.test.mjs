@@ -156,3 +156,26 @@ test('the member picks the 4B or the 14B for new CVs', async () => {
   await context.AIH_cvStudio.queue('o2');
   assert.equal(calls.find((c) => c[0] === 'insert' && c[1] === 'cv_tailor_jobs')[2].model_size, '14b');
 });
+
+test('auto-send toggle updates cv_studio_profiles.auto_send_enabled and explains ON/OFF behavior', async () => {
+  const tables = {
+    cv_studio_profiles: [{ user_id: OWNER, form: { version: 1, preamble: '', postamble: '', sections: [] }, auto_tailor: true, auto_send_enabled: false }],
+    cv_tailor_jobs: [],
+    email_drafts: []
+  };
+  const { context, calls } = await loadUi(tables);
+  const offHtml = context.routeHTML();
+  assert.match(offHtml, /id="cv-auto-send"/);
+  assert.match(offHtml, /<strong>OFF<\/strong>.*private GitHub inbox/);
+
+  await context.AIH_cvStudio.setAutoSend(true);
+  const updOn = calls.find((c) => c[0] === 'update' && c[1] === 'cv_studio_profiles' && c[2].auto_send_enabled === true);
+  assert.ok(updOn, 'auto_send_enabled updated to true');
+  const onHtml = context.routeHTML();
+  assert.match(onHtml, /id="cv-auto-send" checked/);
+  assert.match(onHtml, /<strong>ON<\/strong>.*automatically/);
+
+  await context.AIH_cvStudio.setAutoSend(false);
+  const updOff = calls.find((c) => c[0] === 'update' && c[1] === 'cv_studio_profiles' && c[2].auto_send_enabled === false);
+  assert.ok(updOff, 'auto_send_enabled updated back to false');
+});

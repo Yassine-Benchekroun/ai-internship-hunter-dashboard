@@ -168,6 +168,7 @@
     if (!studio.form || studio.importing) return importHTML();
     var n = counts(studio.form);
     var autoOn = studio.profile ? studio.profile.auto_tailor : false;
+    var autoSendOn = Boolean(studio.profile && studio.profile.auto_send_enabled);
     return '<div class="panel"><div class="panel-head"><div><div class="panel-title">Master CV form</div>' +
       '<div class="panel-kicker">' + n.sections + ' sections, ' + n.entries + ' entries, ' + n.bullets + ' bullets, ' + n.groups + ' skills groups. ' +
       'The model only picks entries and bullets, rewords them and orders skills; a fact check reverts anything not written here. Edits are LaTeX.</div></div>' +
@@ -175,7 +176,13 @@
       '<button class="btn primary" onclick="AIH_cvStudio.save()">' + (studio.dirty ? 'Save master CV' : 'Saved') + '</button>' +
       '<button class="btn ghost" onclick="AIH_cvStudio.downloadMaster()">' + icon('file') + ' .tex</button>' +
       '<button class="btn ghost" onclick="AIH_cvStudio.startImport()">Replace</button></div></div>' +
+      '<div style="display:flex;flex-direction:column;gap:8px">' +
       '<label class="table-secondary"><input type="checkbox" id="cv-auto"' + (autoOn ? ' checked' : '') + ' onchange="AIH_cvStudio.setAuto(this.checked)"/> Make a tailored CV automatically for every new AI draft</label>' +
+      '<label class="table-secondary"><input type="checkbox" id="cv-auto-send"' + (autoSendOn ? ' checked' : '') + ' onchange="AIH_cvStudio.setAutoSend(this.checked)"/> Auto-send ready emails (50/50 split across enabled senders) — ' +
+        (autoSendOn
+          ? '<strong>ON</strong>: ready email applications queue and send automatically without waiting for phone approval.'
+          : '<strong>OFF</strong>: ready applications go to your private GitHub inbox and wait for your approval.') +
+      '</label></div>' +
       '</div>' + studio.form.sections.map(sectionHTML).join('');
   }
 
@@ -206,7 +213,14 @@
   async function save() {
     if (!studio.userId || !studio.form) return;
     var tex = fullTex(studio.form);
-    var row = { user_id: studio.userId, master_tex: tex, form: studio.form, auto_tailor: Boolean(document.getElementById('cv-auto') && document.getElementById('cv-auto').checked) };
+    var autoSendEl = document.getElementById('cv-auto-send');
+    var row = {
+      user_id: studio.userId,
+      master_tex: tex,
+      form: studio.form,
+      auto_tailor: Boolean(document.getElementById('cv-auto') && document.getElementById('cv-auto').checked),
+      auto_send_enabled: autoSendEl ? Boolean(autoSendEl.checked) : Boolean(studio.profile && studio.profile.auto_send_enabled)
+    };
     var result = await client.from('cv_studio_profiles').upsert(row, { onConflict: 'user_id' });
     if (result.error) { toast('Could not save the master CV.', true); return; }
     studio.dirty = false;
@@ -220,6 +234,18 @@
     if (result.error) { toast('Could not change the setting.', true); return; }
     toast(on ? 'A tailored CV will be made for each new AI draft.' : 'Automatic tailoring is off.');
     studio.profile.auto_tailor = Boolean(on);
+  }
+
+  async function setAutoSend(on) {
+    if (!studio.profile) { toast('Save the master CV first; the setting is saved with it.', true); rerender(); return; }
+    var enabled = Boolean(on);
+    var result = await client.from('cv_studio_profiles').update({ auto_send_enabled: enabled }).eq('user_id', studio.userId);
+    if (result.error) { toast('Could not change auto-send.', true); rerender(); return; }
+    studio.profile.auto_send_enabled = enabled;
+    toast(enabled
+      ? 'Auto-send ON: ready email applications will be split 50/50 and sent automatically.'
+      : 'Auto-send OFF: ready applications will wait for your approval in your private GitHub inbox.');
+    rerender();
   }
 
   function downloadText(name, text) {
@@ -438,7 +464,7 @@
   if (client) client.auth.onAuthStateChange(function () { studio.loaded = false; if (state.route === 'cv-studio') rerender(); });
 
   window.AIH_cvStudio = {
-    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto, setModel: setModel, setLetterMode: setLetterMode,
+    readFile: readFile, importTex: importTex, startImport: startImport, cancelImport: cancelImport, save: save, setAuto: setAuto, setAutoSend: setAutoSend, setModel: setModel, setLetterMode: setLetterMode,
     setMode: setMode, setLimit: setLimit, setBullet: setBullet, setText: setText, setSkills: setSkills, setKeep: setKeep,
     downloadMaster: downloadMaster, queue: queue, queueSelected: queueSelected, queueMissing: queueMissing, cancelJob: cancelJob,
     removeJob: removeJob, openPdf: openPdf, openLetter: openLetter, downloadTex: downloadTex, attachmentFor: attachmentFor, hasMaster: hasMaster, reload: reload,

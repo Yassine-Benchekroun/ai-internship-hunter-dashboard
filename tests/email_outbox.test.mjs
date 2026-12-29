@@ -247,3 +247,58 @@ test('outbox reloads when the owner is confirmed after a signed-out first load',
   await new Promise((r) => setTimeout(r, 20));
   assert.match(context.routeHTML(), /apps1@example.org/);
 });
+
+test('drafts sort by soonest deadline first, show review badges, and one-click approve balances 50/50 across senders', async () => {
+  const senders = [
+    { slot: 1, email_address: 'apps1@example.org', daily_limit: 2, enabled: true },
+    { slot: 2, email_address: 'apps2@example.org', daily_limit: 2, enabled: true }
+  ];
+  const { context, calls } = await loadUi({
+    email_sender_accounts: senders,
+    scheduled_emails: [
+      { id: 'e0', sender_slot: 1, status: 'scheduled', send_at: '2026-12-29T10:00:00Z', created_at: '2026-12-29T09:00:00Z' }
+    ],
+    email_drafts: [
+      { id: 'd-none', opportunity_id: 'o-none', recipient: 'a@example.org', subject: 'No deadline', body: 'Body A', opportunity_records: { organization: 'NoDL Lab', position: 'Intern', deadline: null } },
+      { id: 'd-late', opportunity_id: 'o-late', recipient: 'b@example.org', subject: 'Later', body: 'Body B', opportunity_records: { organization: 'Later Lab', position: 'Intern', deadline: '2027-02-15' } },
+      { id: 'd-soon', opportunity_id: 'o-soon', recipient: 'c@example.org', subject: 'Soonest', body: 'Body C', opportunity_records: { organization: 'Soon Lab', position: 'Intern', deadline: '2027-01-03' } }
+    ],
+    application_reviews: [
+      { opportunity_id: 'o-soon', status: 'pending_review', channel: 'email', github_issue_number: 5, github_issue_url: 'https://github.com/Yassine-Benchekroun/ai-internship-inbox/issues/5' }
+    ]
+  });
+  context.routeHTML();
+  await new Promise((r) => setTimeout(r, 20));
+  const html = context.routeHTML();
+  assert.match(html, /<th>Deadline<\/th>/);
+  assert.match(html, /Pending phone review/);
+  assert.match(html, /Approve \(50\/50\)/);
+  assert.ok(html.indexOf('Soon Lab') < html.indexOf('Later Lab'), 'soonest deadline appears first');
+  assert.ok(html.indexOf('Later Lab') < html.indexOf('NoDL Lab'), 'missing deadline appears last');
+
+  // Verify pure 50/50 balancer alternates 1 -> 2 -> 1 -> 2 and respects 25m spacing & daily limit
+  const now = new Date('2026-12-29T09:00:00Z');
+  const emails = [];
+  const chosenSlots = [];
+  for (let i = 0; i < 4; i++) {
+    const pick = context.AIH_outbox._pickBalancedSlotAndTime(senders, emails, now);
+    chosenSlots.push(pick.slot);
+    emails.push({ sender_slot: pick.slot, status: 'scheduled', send_at: pick.send_at, created_at: new Date(now.getTime() + i * 1000).toISOString() });
+  }
+  assert.deepEqual(chosenSlots, [1, 2, 1, 2]);
+  const slot1Times = emails.filter((e) => e.sender_slot === 1).map((e) => new Date(e.send_at).getTime());
+  assert.ok(slot1Times[1] - slot1Times[0] >= 25 * 60 * 1000, '25-minute anti-spam spacing per sender');
+  // 5th email exceeds daily_limit=2 on slot 1 -> rolls past 24h window
+  const fifth = context.AIH_outbox._pickBalancedSlotAndTime(senders, emails, now);
+  assert.equal(fifth.slot, 1);
+  assert.ok(new Date(fifth.send_at).getTime() >= slot1Times[0] + 24 * 60 * 60 * 1000, 'rolls over 24h daily limit');
+
+  // Verify one-click approveBalanced schedules on Sender 2 (since Sender 1 already has e0)
+  await context.AIH_outbox.approveBalanced('d-soon');
+  const inserted = calls.find((c) => c[0] === 'insert' && c[1] === 'scheduled_emails');
+  assert.ok(inserted, 'one-click approve inserts scheduled_emails row');
+  assert.equal(inserted[2].sender_slot, 2);
+  assert.equal(inserted[2].opportunity_id, 'o-soon');
+  assert.equal(inserted[2].email_draft_id, 'd-soon');
+  assert.equal(inserted[2].status, 'scheduled');
+});

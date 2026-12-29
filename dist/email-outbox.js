@@ -12,7 +12,7 @@
     : null;
   var BUCKET = 'application-files';
 
-  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], files: [], openSlots: [], pending: false, retries: 0 };
+  var outbox = { loaded: false, loading: false, error: '', userId: null, senders: [], emails: [], drafts: [], reviews: [], files: [], openSlots: [], pending: false, retries: 0 };
 
   function h(v) { return esc(v); }
 
@@ -53,15 +53,17 @@
       var results = await Promise.all([
         client.from('email_sender_accounts').select('*').order('slot'),
         client.from('scheduled_emails').select('*').order('send_at', { ascending: false }).limit(300),
-        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position,contact,source_url)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
-        client.storage.from(BUCKET).list(outbox.userId, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } })
+        client.from('email_drafts').select('id,opportunity_id,recipient,subject,body,version,opportunity_records(organization,position,contact,source_url,deadline,application_status)').eq('is_current', true).order('updated_at', { ascending: false }).limit(200),
+        client.storage.from(BUCKET).list(outbox.userId, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } }),
+        Promise.resolve(client.from('application_reviews').select('opportunity_id,status,channel,github_issue_number,github_issue_url')).catch(function () { return { data: [], error: null }; })
       ]);
-      var failed = results.find(function (r) { return r.error; });
+      var failed = results.slice(0, 4).find(function (r) { return r && r.error; });
       if (failed) throw failed.error;
       outbox.senders = results[0].data || [];
       outbox.emails = results[1].data || [];
       outbox.drafts = results[2].data || [];
       outbox.files = (results[3].data || []).filter(function (f) { return f.name && f.id && f.name !== '.emptyFolderPlaceholder' && !/-(?:tailored-cv|cover-letter)\.pdf$/.test(f.name); });
+      outbox.reviews = (results[4] && !results[4].error && results[4].data) || [];
       outbox.loaded = true;
     } catch (error) {
       outbox.error = 'Could not load the outbox. Check that the Supabase project is active and the outbox migration is applied.';
@@ -178,14 +180,114 @@
     return form ? '<a href="' + h(form) + '" target="_blank" rel="noopener noreferrer">Apply via online form</a>' : 'Missing';
   }
 
+  function deadlineCell(deadline, now) {
+    if (!deadline) return '<span class="table-secondary">—</span>';
+    var target = new Date(String(deadline) + 'T23:59:59Z');
+    var ref = now || new Date();
+    if (!Number.isFinite(target.getTime())) return h(deadline);
+    var days = Math.ceil((target.getTime() - ref.getTime()) / 86400000);
+    if (days < 0) return '<span class="pill" style="opacity:.7">Expired · ' + h(deadline) + '</span>';
+    if (days <= 7) return '<span class="pill">Due in ' + days + 'd · ' + h(deadline) + '</span>';
+    return h(deadline) + ' <span class="table-secondary">(' + days + 'd)</span>';
+  }
+
+  function reviewBadge(review) {
+    if (!review) return '';
+    var labels = { pending_review: 'Pending phone review', approved: 'Approved', rejected: 'Rejected', auto_queued: 'Auto-queued' };
+    var label = labels[review.status] || review.status;
+    if (review.status === 'pending_review' && review.github_issue_url && /^https:\/\/github\.com\//.test(review.github_issue_url)) {
+      return ' <a class="pill" href="' + h(review.github_issue_url) + '" target="_blank" rel="noopener noreferrer">' + h(label) + '</a>';
+    }
+    return ' <span class="pill">' + h(label) + '</span>';
+  }
+
+  // Balances approvals 50/50 across enabled sender accounts with 25-minute
+  // spacing and 24h daily-limit rollover (mirrors automation_enqueue_application_email).
+  function pickBalancedSlotAndTime(senders, emails, nowDate) {
+    var enabled = (senders || []).filter(function (s) { return s && s.email_address && s.enabled !== false; })
+      .sort(function (a, b) { return Number(a.slot) - Number(b.slot); });
+    if (!enabled.length) return null;
+    var nowMs = (nowDate ? new Date(nowDate) : new Date()).getTime();
+    var dayMs = 24 * 60 * 60 * 1000;
+    var spacingMs = 25 * 60 * 1000;
+    var active = (emails || []).filter(function (e) { return e && e.status !== 'cancelled'; });
+
+    var lastCreated = active.slice().sort(function (a, b) {
+      return new Date(b.created_at || b.send_at || 0).getTime() - new Date(a.created_at || a.send_at || 0).getTime();
+    })[0];
+    var lastSlot = lastCreated ? Number(lastCreated.sender_slot) : null;
+
+    var scored = enabled.map(function (s) {
+      var slot = Number(s.slot);
+      var load = active.filter(function (e) {
+        if (Number(e.sender_slot) !== slot) return false;
+        if (e.status === 'scheduled' || e.status === 'sending') return true;
+        if (e.status === 'sent') {
+          var t = new Date(e.sent_at || e.send_at || 0).getTime();
+          return Number.isFinite(t) && t > nowMs - dayMs;
+        }
+        return false;
+      }).length;
+      return { sender: s, slot: slot, load: load, tieBreak: lastSlot === slot ? 1 : 0 };
+    }).sort(function (a, b) {
+      return (a.load - b.load) || (a.tieBreak - b.tieBreak) || (a.slot - b.slot);
+    });
+
+    var chosen = scored[0].sender;
+    var slot = Number(chosen.slot);
+    var limit = Math.max(1, Number(chosen.daily_limit) || 15);
+    var slotRows = active.filter(function (e) {
+      return Number(e.sender_slot) === slot && (e.status === 'scheduled' || e.status === 'sending' || e.status === 'sent');
+    });
+    var recentTimes = slotRows
+      .map(function (e) { return new Date(e.sent_at || e.send_at || 0).getTime(); })
+      .filter(function (t) { return Number.isFinite(t) && t > nowMs - dayMs; });
+
+    var sendMs = Math.max(nowMs + 2 * 60 * 1000, recentTimes.length ? Math.max.apply(null, recentTimes) + spacingMs : nowMs + 2 * 60 * 1000);
+    for (var guard = 0; guard < 100; guard++) {
+      var inWindow = slotRows
+        .map(function (e) { return new Date(e.sent_at || e.send_at || 0).getTime(); })
+        .filter(function (t) { return Number.isFinite(t) && t > sendMs - dayMs && t <= sendMs; });
+      if (inWindow.length < limit || !inWindow.length) break;
+      var oldest = Math.min.apply(null, inWindow);
+      sendMs = Math.max(sendMs + spacingMs, oldest + dayMs + 5 * 60 * 1000);
+    }
+
+    return { slot: slot, email_address: chosen.email_address, send_at: new Date(sendMs).toISOString() };
+  }
+
+  function sortDraftsByDeadline(drafts) {
+    return (drafts || []).slice().sort(function (a, b) {
+      var da = a.opportunity_records && a.opportunity_records.deadline;
+      var db = b.opportunity_records && b.opportunity_records.deadline;
+      if (da && db) return String(da).localeCompare(String(db));
+      if (da) return -1;
+      if (db) return 1;
+      return 0;
+    });
+  }
+
   function draftsHTML() {
     if (!outbox.drafts.length) return '<div class="panel"><div class="panel-title">AI drafts</div><div class="empty-state">No drafts yet. Discovery prepares one per opportunity.</div></div>';
     var scheduledDrafts = new Set(outbox.emails.filter(function (e) { return e.status !== 'cancelled'; }).map(function (e) { return e.email_draft_id; }));
-    return '<div class="panel table-panel"><div class="panel-head"><div><div class="panel-title">AI drafts ready to review</div><div class="panel-kicker">Open a draft, edit it, choose a sender and time. Nothing is sent until you schedule it.</div></div></div><div class="table-wrap"><table><thead><tr><th>Organization</th><th>Position</th><th>Recipient</th><th>Subject</th><th></th></tr></thead><tbody>' +
-      outbox.drafts.map(function (d) {
+    var scheduledOpps = new Set(outbox.emails.filter(function (e) { return e.status !== 'cancelled' && e.opportunity_id; }).map(function (e) { return e.opportunity_id; }));
+    var reviewByOpp = {};
+    (outbox.reviews || []).forEach(function (r) { if (r && r.opportunity_id) reviewByOpp[r.opportunity_id] = r; });
+    var sorted = sortDraftsByDeadline(outbox.drafts);
+    var emailRe = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+    return '<div class="panel table-panel"><div class="panel-head"><div><div class="panel-title">AI drafts ready to review</div><div class="panel-kicker">Sorted by soonest deadline first. Use Approve (50/50) to balance automatically across your senders, or Review &amp; schedule to edit first.</div></div></div><div class="table-wrap"><table><thead><tr><th>Organization</th><th>Position</th><th>Deadline</th><th>Recipient</th><th>Subject</th><th></th></tr></thead><tbody>' +
+      sorted.map(function (d) {
         var opp = d.opportunity_records || {};
-        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + recipientCell(d) + '</td><td>' + h(d.subject || '') + '</td><td>' +
-          (scheduledDrafts.has(d.id) ? '<span class="pill">Scheduled</span>' : '<button class="btn small primary" onclick="AIH_outbox.compose({draftId:\'' + h(d.id) + '\'})">Review &amp; schedule</button>') + '</td></tr>';
+        var isScheduled = scheduledDrafts.has(d.id) || (d.opportunity_id && scheduledOpps.has(d.opportunity_id));
+        var review = d.opportunity_id ? reviewByOpp[d.opportunity_id] : null;
+        var hasEmail = Boolean(d.recipient && emailRe.test(String(d.recipient).trim()));
+        return '<tr><td>' + h(opp.organization || '—') + '</td><td>' + h(opp.position || '—') + '</td><td>' + deadlineCell(opp.deadline) + '</td><td>' + recipientCell(d) + '</td><td>' + h(d.subject || '') + '</td><td>' +
+          (isScheduled
+            ? '<span class="pill">Scheduled</span>'
+            : (hasEmail ? '<button class="btn small primary" onclick="AIH_outbox.approveBalanced(\'' + h(d.id) + '\')">Approve (50/50)</button> ' : '') +
+              '<button class="btn small ' + (hasEmail ? 'ghost' : 'primary') + '" onclick="AIH_outbox.compose({draftId:\'' + h(d.id) + '\'})">Review &amp; schedule</button>' +
+              reviewBadge(review)) +
+          '</td></tr>';
       }).join('') + '</tbody></table></div></div>';
   }
 
@@ -331,6 +433,46 @@
     }
   }
 
+  async function approveBalanced(draftId) {
+    if (!outbox.userId) { toast('Sign in as the owner first.', true); return; }
+    var draft = outbox.drafts.find(function (d) { return d.id === draftId; });
+    if (!draft) { toast('Draft not found.', true); return; }
+    var recipient = String(draft.recipient || '').trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipient)) { toast('This posting has no verified recipient email. Use the online form instead.', true); return; }
+    if (!draft.subject || !String(draft.body || '').trim()) { toast('Open Review & schedule to complete the subject and message first.', true); return; }
+    var plan = pickBalancedSlotAndTime(outbox.senders, outbox.emails);
+    if (!plan) { toast('Set up at least one sender account first.', true); return; }
+    try {
+      var tailored = { attachment_path: null, attachment_name: null, cover_letter_path: null, cover_letter_name: null, cv_job_id: null, wait_for_cv: false };
+      if (draft.opportunity_id && window.AIH_cvStudio && typeof window.AIH_cvStudio.hasMaster === 'function' && window.AIH_cvStudio.hasMaster()) {
+        tailored = await window.AIH_cvStudio.attachmentFor(draft.opportunity_id);
+      }
+      var row = {
+        user_id: outbox.userId,
+        sender_slot: plan.slot,
+        recipient: recipient,
+        subject: draft.subject,
+        body: draft.body,
+        attachment_path: tailored.attachment_path,
+        attachment_name: tailored.attachment_name,
+        cover_letter_path: tailored.cover_letter_path,
+        cover_letter_name: tailored.cover_letter_name,
+        send_at: plan.send_at,
+        status: 'scheduled',
+        opportunity_id: draft.opportunity_id || null,
+        email_draft_id: draft.id,
+        cv_job_id: tailored.cv_job_id,
+        wait_for_cv: Boolean(tailored.wait_for_cv)
+      };
+      var result = await client.from('scheduled_emails').insert(row);
+      if (result.error) throw new Error('Could not schedule the email.');
+      toast('Approved & assigned to Sender ' + plan.slot + ' (' + plan.email_address + ') for ' + formatTime(plan.send_at) + '.');
+      outbox.loaded = false; loadOutbox();
+    } catch (error) {
+      toast(error.message || 'Could not approve the draft.', true);
+    }
+  }
+
   async function saveSender(slot) {
     if (!outbox.userId) return;
     var email = document.getElementById('outbox-sender-' + slot + '-email').value.trim();
@@ -366,7 +508,7 @@
   routeHTML = function () { return state.route === 'emails' ? outboxHTML() : previousRouteHTML(); };
   if (client) client.auth.onAuthStateChange(function () { outbox.loaded = false; if (state.route === 'emails') rerender(); });
 
-  window.AIH_outbox = { compose: compose, saveCompose: saveCompose, saveSender: saveSender, addSender: addSender, closeSlot: closeSlot, removeSender: removeSender, cancel: cancel, remove: remove, reload: function () { outbox.loaded = false; loadOutbox(); } };
+  window.AIH_outbox = { compose: compose, saveCompose: saveCompose, approveBalanced: approveBalanced, _pickBalancedSlotAndTime: pickBalancedSlotAndTime, saveSender: saveSender, addSender: addSender, closeSlot: closeSlot, removeSender: removeSender, cancel: cancel, remove: remove, reload: function () { outbox.loaded = false; loadOutbox(); } };
   // The dashboard can render before this file loads. Refresh the sidebar so
   // the Email Outbox link appears without a page reload.
   var sidebar = document.getElementById('sidebar');
