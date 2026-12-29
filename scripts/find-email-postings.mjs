@@ -22,7 +22,7 @@
 import { writeFile, readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { portfolioText } from '../supabase/functions/sync-profile/core.mjs';
-import { canonicalUrl, countryName, isInternshipTitle, verifyJob, scoreOpportunity, prepareMaterials, contentKey } from '../supabase/functions/discover-opportunities/core.mjs';
+import { canonicalUrl, countryName, isInternshipTitle, extractDeadlineFromText, verifyJob, scoreOpportunity, prepareMaterials, contentKey } from '../supabase/functions/discover-opportunities/core.mjs';
 import { applicationEmailsInText } from '../supabase/functions/discover-opportunities/contact.mjs';
 import { supabaseHeaders } from './send-due-emails.mjs';
 import { askModel } from './tailor-cvs.mjs';
@@ -32,7 +32,7 @@ const SOURCE_NAME = 'email_postings';
 const CANDIDATES_FILE = env.EMAIL_CANDIDATES_FILE || '/tmp/email-postings-candidates.json';
 const MAX_PAGES = 120;
 const MAX_CANDIDATES = Math.min(Math.max(Number(env.EMAIL_MAX_CANDIDATES || 25), 1), 60);
-const MAX_QUERIES = Math.min(Math.max(Number(env.EMAIL_MAX_QUERIES || 6), 0), 16);
+const MAX_QUERIES = Math.min(Math.max(Number(env.EMAIL_MAX_QUERIES || 12), 0), 16);
 const MODEL = env.EXTRACT_MODEL || 'qwen3:4b-instruct-2507-q4_K_M';
 
 // Searches for pages that ask for a CV by email. One Tavily request each,
@@ -43,7 +43,13 @@ export const DEFAULT_QUERIES = [
   '"stage de fin d\'études" ("deep learning" OR "computer vision") candidature email Maroc',
   '"stage PFE" "vision par ordinateur" OR "NLP" "envoyez votre CV" Maroc',
   '"stage M2" ("apprentissage profond" OR "machine learning") laboratoire "envoyer CV"',
+  '"stage" ("intelligence artificielle" OR "computer vision") Inria OR CNRS "CV" email',
   '"research internship" ("machine learning" OR "computer vision") "send your CV" laboratory',
+  '"AI internship" OR "ML internship" "send your CV" OR "email your CV" Europe OR France OR Germany',
+  '"machine learning intern" OR "computer vision intern" "send your resume" university lab',
+  '"Praktikum" ("Machine Learning" OR "Künstliche Intelligenz" OR "Computer Vision") "Bewerbung" email',
+  '"research internship" ("AI" OR "machine learning") "send your CV" ("UAE" OR "Dubai" OR "KAUST" OR "Saudi")',
+  '"prácticas" ("inteligencia artificial" OR "machine learning") "enviar CV" España',
 ];
 
 // Hosts whose pages never publish an application address (applications go
@@ -118,7 +124,8 @@ export function postingFromExtraction(answer, text, url) {
   const country = stated && Object.keys(COUNTRY_WORDS).find(name => name === countryName(stated) || COUNTRY_WORDS[name].test(stated));
   if (!country || !COUNTRY_WORDS[country].test(text)) return { rejected: 'country_not_on_page' };
   const city = clip(answer.city, 160);
-  const deadline = /^\d{4}-\d{2}-\d{2}$/.test(answer.deadline ?? '') && Number.isFinite(Date.parse(answer.deadline)) ? answer.deadline : undefined;
+  const modelDeadline = /^\d{4}-\d{2}-\d{2}$/.test(answer.deadline ?? '') && Number.isFinite(Date.parse(answer.deadline)) ? answer.deadline : undefined;
+  const deadline = modelDeadline ?? extractDeadlineFromText(text) ?? undefined;
   const skills = Array.isArray(answer.skills) ? answer.skills.map(skill => clip(skill, 60)).filter(skill => skill && onPage(text, skill)).slice(0, 25) : [];
   return { job: {
     '@type': 'JobPosting', title, hiringOrganization: { name: organization }, url,

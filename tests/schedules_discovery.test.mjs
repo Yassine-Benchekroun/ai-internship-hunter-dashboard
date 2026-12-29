@@ -419,3 +419,24 @@ test('search candidates are tagged fromSearch and use tighter per-page timeout w
   }, Date.now, undefined, 4500);
   assert.ok(observedMax <= 4500 && observedMax >= 1);
 });
+
+test('deadline extraction reads English, French, German, Spanish, ISO and DD/MM/YYYY cues and ignores false positives', async () => {
+  const { extractDeadlineFromText } = await import('../supabase/functions/discover-opportunities/core.mjs');
+  const now = new Date('2026-12-29T00:00:00Z');
+  assert.equal(extractDeadlineFromText('Please apply by January 8, 2027, at 11:00pm PT.', now), '2027-01-08');
+  assert.equal(extractDeadlineFromText('Application Deadline: 31st December 2026. Join our ML lab.', now), '2026-12-31');
+  assert.equal(extractDeadlineFromText('Date limite de candidature : 20 février 2027.', now), '2027-02-20');
+  assert.equal(extractDeadlineFromText('Merci de postuler avant le 31/01/2027.', now), '2027-01-31');
+  assert.equal(extractDeadlineFromText('Bewerbungsfrist: 10. März 2027', now), '2027-03-10');
+  assert.equal(extractDeadlineFromText('Fecha límite: 15 de marzo de 2027', now), '2027-03-15');
+  assert.equal(extractDeadlineFromText('Closing date: 2027-04-15', now), '2027-04-15');
+  assert.equal(extractDeadlineFromText('Manage tight deadlines and deliverables in a fast-paced environment.', now), null);
+  // Past priority/first-round dates are ignored so rolling postings stay open.
+  assert.equal(extractDeadlineFromText('Please apply by December 10, 2026 to be included in the first round of reviews.', now), null);
+  // Hard expired deadlines from text reject the posting in verifyJob.
+  const noValidThrough = { ...job, validThrough: undefined, description: 'Machine learning research. Application deadline: 2026-11-01.' };
+  assert.equal(verifyJob(noValidThrough, source, settings, now).rejected, 'expired');
+  // Open text deadlines populate opportunity.deadline when validThrough is absent.
+  const withTextDeadline = { ...job, validThrough: undefined, description: 'Machine learning research. Please apply by January 8, 2027.' };
+  assert.equal(verifyJob(withTextDeadline, source, settings, now).opportunity.deadline, '2027-01-08');
+});

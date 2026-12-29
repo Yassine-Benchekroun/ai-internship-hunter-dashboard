@@ -9,6 +9,78 @@ const countryNames = { US: 'United States', USA: 'United States', FR: 'France', 
 export const countryName = value => countryNames[text(value).toUpperCase()] ?? text(value);
 export const isInternshipTitle = title => /\b(?:intern(?:ship)?|stages?|stagiaires?|pfe|projet de fin d['’]études?|praktikum|research assistant|research opportunity|visiting student)\b/i.test(title);
 
+const DEADLINE_MONTHS = new Map([
+  ['jan', 1], ['january', 1], ['janvier', 1], ['janv', 1], ['januar', 1], ['enero', 1],
+  ['feb', 2], ['february', 2], ['fevrier', 2], ['fevr', 2], ['fev', 2], ['februar', 2], ['febrero', 2],
+  ['mar', 3], ['march', 3], ['mars', 3], ['marz', 3], ['marzo', 3],
+  ['apr', 4], ['april', 4], ['avril', 4], ['avr', 4], ['abril', 4],
+  ['may', 5], ['mai', 5], ['mayo', 5],
+  ['jun', 6], ['june', 6], ['juin', 6], ['juni', 6], ['junio', 6],
+  ['jul', 7], ['july', 7], ['juillet', 7], ['juil', 7], ['juli', 7], ['julio', 7],
+  ['aug', 8], ['august', 8], ['aout', 8], ['agosto', 8],
+  ['sep', 9], ['sept', 9], ['september', 9], ['septembre', 9], ['septiembre', 9],
+  ['oct', 10], ['october', 10], ['octobre', 10], ['oktober', 10], ['okt', 10], ['octubre', 10],
+  ['nov', 11], ['november', 11], ['novembre', 11], ['noviembre', 11],
+  ['dec', 12], ['december', 12], ['decembre', 12], ['dezember', 12], ['dez', 12], ['diciembre', 12],
+]);
+const DEADLINE_CUE = /\b(?:application\s+deadline|deadline|apply\s+(?:by|before)|closing\s+date|closes?\s+(?:on|by)|applications?\s+close(?:\s+on)?|submit\s+(?:your\s+application\s+)?(?:by|before)|date\s+limite(?:\s+de\s+candidature)?|avant\s+le|cl[oô]ture(?:\s+des\s+candidatures)?|bewerbungsfrist|fecha\s+l[ií]mite)\b/gi;
+const SOFT_DEADLINE_CONTEXT = /\b(?:first\s+round|priority\s+(?:review|deadline|consideration)|early\s+(?:review|consideration|bird))\b/i;
+
+function validIsoDate(year, month, day) {
+  if (!Number.isInteger(year) || year < 2020 || year > 2100) return null;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function parseDateInWindow(windowText) {
+  const folded = windowText.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  // 1. ISO YYYY-MM-DD
+  let m = /\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/.exec(folded);
+  if (m) return validIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  // 2. Named month: "January 8, 2027" / "Jan 8 2027"
+  m = /\b([A-Za-z]{3,12})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,|\s+)\s*(20\d{2})\b/.exec(folded);
+  if (m) {
+    const month = DEADLINE_MONTHS.get(m[1].toLowerCase());
+    if (month) return validIsoDate(Number(m[3]), month, Number(m[2]));
+  }
+  // 3. Day before month: "31st December 2026" / "20 fevrier 2027" / "15 de marzo de 2027"
+  m = /\b(\d{1,2})(?:st|nd|rd|th|er)?\.?\s+(?:of\s+|de\s+)?([A-Za-z]{3,12})\.?\s+(?:de\s+)?(20\d{2})\b/.exec(folded);
+  if (m) {
+    const month = DEADLINE_MONTHS.get(m[2].toLowerCase());
+    if (month) return validIsoDate(Number(m[3]), month, Number(m[1]));
+  }
+  // 4. European numeric DD/MM/YYYY or DD.MM.YYYY or DD-MM-YYYY
+  m = /\b(0?[1-9]|[12]\d|3[01])[/.-](0?[1-9]|1[0-2])[/.-](20\d{2})\b/.exec(folded);
+  if (m) return validIsoDate(Number(m[3]), Number(m[2]), Number(m[1]));
+  return null;
+}
+
+// Extracts an explicit application deadline (YYYY-MM-DD) from posting prose when
+// structured validThrough is absent. Past priority/first-round review dates are
+// ignored so rolling postings are not falsely rejected as expired.
+export function extractDeadlineFromText(rawText, now = new Date()) {
+  const source = String(rawText ?? '');
+  if (!source) return null;
+  let match;
+  DEADLINE_CUE.lastIndex = 0;
+  let fallback = null;
+  while ((match = DEADLINE_CUE.exec(source))) {
+    const after = source.slice(match.index + match[0].length, match.index + match[0].length + 90);
+    const clause = after.split(/[;\n]/)[0];
+    const iso = parseDateInWindow(clause);
+    if (!iso) continue;
+    const isPast = new Date(`${iso}T23:59:59Z`) < now;
+    const isSoft = SOFT_DEADLINE_CONTEXT.test(source.slice(Math.max(0, match.index - 40), match.index + match[0].length + 120));
+    if (isSoft && isPast) continue;
+    if (!isPast) return iso;
+    if (!fallback) fallback = iso;
+  }
+  return fallback;
+}
+
 function postingAddress(address) {
   if (address.addressCountry != null || typeof address.streetAddress !== 'string') return address;
   // Some ATSs emit only a formatted city/country pair. Require a known
@@ -87,7 +159,8 @@ export function verifyJob(job, sourceUrl, settings, now = new Date()) {
     .map(item => countryName(item.name ?? item.addressCountry)).filter(Boolean);
   const remoteCountry = remoteCountries.find(item => settings.target_countries?.some(c => c.toLowerCase() === item.toLowerCase()));
   if (!country && !remoteCountry && (countries.length || remoteCountries.length)) return { rejected: 'country_not_configured' };
-  const deadline = typeof job.validThrough === 'string' && /^\d{4}-\d{2}-\d{2}/.test(job.validThrough) && Number.isFinite(Date.parse(job.validThrough)) ? job.validThrough.slice(0, 10) : null;
+  const structuredDeadline = typeof job.validThrough === 'string' && /^\d{4}-\d{2}-\d{2}/.test(job.validThrough) && Number.isFinite(Date.parse(job.validThrough)) ? job.validThrough.slice(0, 10) : null;
+  const deadline = structuredDeadline ?? extractDeadlineFromText(description, now);
   if (deadline && new Date(`${deadline}T23:59:59Z`) < now) return { rejected: 'expired' };
   const requirements = [job.skills, job.qualifications, job.educationRequirements, job.experienceRequirements].flatMap(list)
     .filter(v => v !== null && v !== undefined).map(v => text(typeof v === 'object' ? v.name ?? v.description : v)).filter(Boolean);

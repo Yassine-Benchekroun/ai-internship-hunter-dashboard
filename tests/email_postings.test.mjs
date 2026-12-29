@@ -54,5 +54,13 @@ test('answers that are not backed by the page are rejected', () => {
 });
 
 test('default searches stay within the search API query length', () => {
-  assert.ok(DEFAULT_QUERIES.length >= 4 && DEFAULT_QUERIES.every(q => q.length <= 300));
+  assert.ok(DEFAULT_QUERIES.length >= 10 && DEFAULT_QUERIES.every(q => q.length <= 300));
+});
+
+test('deterministic deadline fallback recovers deadline when model returns null', () => {
+  const text = pageText(html);
+  const { job } = postingFromExtraction({ ...answer, deadline: null }, text, url);
+  assert.equal(job.validThrough, '2027-01-31');
+  const { opportunity } = verifyJob(job, url, settings, new Date('2026-12-17'));
+  assert.equal(opportunity.deadline, '2027-01-31');
 });
