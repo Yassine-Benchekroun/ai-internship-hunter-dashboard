@@ -1,0 +1,42 @@
+name: Check application replies
+
+# Checks Sender 1, Sender 2 (and Sender 3 if configured) every 30 minutes via IMAP.
+# Silent unless a real recruiter reply or delivery bounce arrives — in which case
+# a private GitHub Issue is opened in INBOX_REPO so GitHub Mobile notifies the owner.
+# Public workflow logs print numeric counts and safe error codes only.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-application-replies
+  cancel-in-progress: false
+
+jobs:
+  check-replies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --omit=dev
+      - name: Check configured sender mailboxes for replies
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          INBOX_REPO: ${{ secrets.INBOX_REPO }}
+          INBOX_TOKEN: ${{ secrets.INBOX_TOKEN }}
+          SENDER_1_ADDRESS: ${{ secrets.SENDER_1_ADDRESS }}
+          SENDER_1_APP_PASSWORD: ${{ secrets.SENDER_1_APP_PASSWORD }}
+          SENDER_2_ADDRESS: ${{ secrets.SENDER_2_ADDRESS }}
+          SENDER_2_APP_PASSWORD: ${{ secrets.SENDER_2_APP_PASSWORD }}
+          SENDER_3_ADDRESS: ${{ secrets.SENDER_3_ADDRESS }}
+          SENDER_3_APP_PASSWORD: ${{ secrets.SENDER_3_APP_PASSWORD }}
+        run: node scripts/check-replies.mjs

@@ -8,6 +8,7 @@
     "fill-forms": "node scripts/fill-application-forms.mjs"
   },
   "dependencies": {
+    "imapflow": "2.15.2",
     "linkedom": "0.18.15",
     "nodemailer": "10.6.7"
   },

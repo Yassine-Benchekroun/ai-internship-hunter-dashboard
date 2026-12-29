@@ -85,3 +85,4 @@ jobs:
         run: |
           gh api -X PUT "repos/${{ github.repository }}/actions/workflows/automation.yml/enable"
           gh api -X PUT "repos/${{ github.repository }}/actions/workflows/cv-tailor.yml/enable" || true
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/check-replies.yml/enable" || true
