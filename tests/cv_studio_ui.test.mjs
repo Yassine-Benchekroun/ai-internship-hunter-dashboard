@@ -60,7 +60,7 @@ async function loadUi(tables, route = 'cv-studio') {
 }
 
 test('CV Studio imports the master LaTeX into a form and saves it unchanged', async () => {
-  const tex = await readFile('tests/fixtures/sample_master_cv.tex', 'utf8');
+  const tex = (await readFile('tests/fixtures/sample_master_cv.tex', 'utf8')).replace(/\r\n/g, '\n');
   const { context, calls, el } = await loadUi({ cv_studio_profiles: [], cv_tailor_jobs: [], email_drafts: [] });
   assert.ok(context.navItems.some((i) => i.id === 'cv-studio'));
   let html = context.routeHTML();

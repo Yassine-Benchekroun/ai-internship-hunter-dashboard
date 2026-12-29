@@ -12,8 +12,8 @@ export function requestBudget(deadline: number, maxMs = 10000, now = Date.now): 
 // The outer timer also bounds DNS resolution, which occurs before fetchText's
 // HTTP timeout. Every external read shares the run's work deadline.
 export async function timedFetchText(url: string, headers: Record<string, string>, deadline: number,
-  fetcher: typeof fetchText = fetchText, now = Date.now, maxBytes?: number) {
-  const timeoutMs = requestBudget(deadline, 10000, now);
+  fetcher: typeof fetchText = fetchText, now = Date.now, maxBytes?: number, maxMs = 10000) {
+  const timeoutMs = requestBudget(deadline, maxMs, now);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -36,9 +36,11 @@ async function rows(admin: any, table: string, columns: string, userId: string, 
   }
   throw new ScheduleError("discovery_input_limit_reached");
 }
-type CandidateSource = { url: string; kind: string; organization?: string; postingHost?: string; postingEndpoint?: string };
-const MAX_SEARCH_PAGES = 180;
-const SOURCE_BATCH_SIZE = 6;
+type CandidateSource = { url: string; kind: string; organization?: string; postingHost?: string; postingEndpoint?: string; fromSearch?: boolean };
+const MAX_SEARCH_PAGES = 220;
+const SOURCE_BATCH_SIZE = 10;
+const SEARCH_FETCH_TIMEOUT_MS = 4500;
+const PERSIST_CONCURRENCY = 8;
 const IMPORT_SOURCE = "opportunity_link_import";
 const IMPORT_HOSTS = new Set([
   "boards.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.greenhouse.io",
@@ -146,7 +148,7 @@ export async function* candidateSources(config: any, errors: string[],
         const candidate = canonicalUrl(item);
         if (!candidate || visited.has(candidate) || visited.size >= MAX_SEARCH_PAGES) continue;
         visited.add(candidate);
-        batch.push({ url: candidate, kind: "jsonld" });
+        batch.push({ url: candidate, kind: "jsonld", fromSearch: true });
       }
     } catch {
       if (now() >= deadline) { errors.push("discovery_time_budget_reached"); return; }
@@ -248,7 +250,8 @@ async function readJobs(source: CandidateSource, deadline: number) {
     const document = await timedFetchText(source.url, { Accept: "application/json" }, deadline, fetchText, Date.now, 6_000_000);
     return boardFeedJobs(source.url, JSON.parse(document), source.organization, source.postingHost);
   }
-  const document = await timedFetchText(source.url, { Accept: "text/html, application/json" }, deadline);
+  const timeoutMs = source.fromSearch ? SEARCH_FETCH_TIMEOUT_MS : 10000;
+  const document = await timedFetchText(source.url, { Accept: "text/html, application/json" }, deadline, fetchText, Date.now, undefined, timeoutMs);
   const parsed = source.kind === "jobposting_json" ? JSON.parse(document) : jsonLdJobs(document);
   return Array.isArray(parsed) ? parsed : [parsed];
 }
@@ -259,7 +262,7 @@ export async function handleDiscovery(request: Request): Promise<Response> {
   let admin: any; let run: any;
   const errors: string[] = [];
   const counts: Record<string, number> = { processed_records: 0, discovered: 0, valid_opportunities: 0, rejected_domain: 0, rejected_other: 0, duplicate_count: 0, inserted_count: 0, updated_count: 0, top_matches: 0, lower_matches: 0, cvs_generated: 0, drafts_generated: 0, warning_count: 0,
-    search_requests_reserved: 0, search_request_limit: 1000 };
+    search_source_skipped: 0, search_requests_reserved: 0, search_request_limit: 1000 };
   try {
     const context = await authorizeSchedule(request, "opportunity_discovery");
     admin = context.admin;
@@ -272,8 +275,8 @@ export async function handleDiscovery(request: Request): Promise<Response> {
     if (!run.acquired) return json({ run_id: run.run_id, status: run.status, replay: true });
     const dryRun = body.dry_run === true;
     // Includes configuration, search, verification and persistence. Stop new
-    // work after 75s, reserving 15s of the 90s run budget for finalization.
-    const runDeadline = Date.now() + 90000;
+    // work after 100s, reserving 15s of the 115s run budget for finalization.
+    const runDeadline = Date.now() + 115000;
     const workDeadline = runDeadline - 15000;
     const [settingsResult, configResult] = await Promise.all([
       admin.rpc("automation_read_settings", { p_user_id: userId }).abortSignal(AbortSignal.timeout(requestBudget(workDeadline))),
@@ -344,15 +347,44 @@ export async function handleDiscovery(request: Request): Promise<Response> {
     const priorPostings = dryRunHistory(history);
     const seen = new Set<string>();
     let projectedCount = counts.daily_discovered ?? 0;
+    async function persistRecord(record: any) {
+      if (Date.now() >= workDeadline) { errors.push("discovery_time_budget_reached"); return; }
+      try {
+        // Commit history before preparing artifacts; preparation failure cannot
+        // roll back a verified opportunity or destroy older versions.
+        const { data, error } = await admin.rpc("automation_ingest_opportunities", { p_payload: {
+          user_id: userId, request_id: run.run_id, source_name: sourceName, opportunities: [record],
+        } }).abortSignal(AbortSignal.timeout(requestBudget(workDeadline)));
+        if (error || data?.accepted_count !== 1) throw new Error("ingestion_failed");
+        const opportunityId = data.accepted[0].opportunity_id;
+        counts.processed_records++;
+        counts.inserted_count += data.inserted_count;
+        counts.updated_count += data.updated_count;
+        counts.duplicate_count += data.duplicate_count;
+        projectedCount += data.inserted_count;
+        if (master?.content?.trim()) {
+          try {
+            const materials = prepareMaterials(record, facts, master, settings);
+            const key = await contentKey(materials);
+            const prepared = await admin.rpc("automation_prepare_artifacts", { p_user_id: userId, p_opportunity_id: opportunityId,
+              p_cv: materials.cv, p_email: materials.email, p_content_key: key }).abortSignal(AbortSignal.timeout(requestBudget(workDeadline)));
+            if (prepared.error) throw new Error("preparation_failed");
+            counts.cvs_generated += prepared.data.cv_created ? 1 : 0;
+            counts.drafts_generated += prepared.data.email_created ? 1 : 0;
+          } catch { errors.push("application_preparation_failed"); }
+        }
+      } catch { errors.push("opportunity_ingestion_failed"); }
+    }
     async function saveVerified(source: CandidateSource, jobs: any[]) {
       if (importMode && jobs.length !== 1) {
         counts.rejected_other++;
         errors.push("opportunity_posting_not_found");
         return;
       }
+      const pending: any[] = [];
       for (const job of jobs) {
-        if (Date.now() >= workDeadline) { errors.push("discovery_time_budget_reached"); return; }
-        if (counts.discovered >= 600) { errors.push("discovery_record_budget_reached"); return; }
+        if (Date.now() >= workDeadline) { errors.push("discovery_time_budget_reached"); break; }
+        if (counts.discovered >= 600) { errors.push("discovery_record_budget_reached"); break; }
         counts.discovered++;
         if (!job || typeof job !== "object") { counts.rejected_other++; continue; }
         const declaredUrl = canonicalUrl(job.url);
@@ -388,31 +420,11 @@ export async function handleDiscovery(request: Request): Promise<Response> {
           counts.processed_records++;
           continue;
         }
-        try {
-          // Commit history before preparing artifacts; preparation failure cannot
-          // roll back a verified opportunity or destroy older versions.
-          const { data, error } = await admin.rpc("automation_ingest_opportunities", { p_payload: {
-            user_id: userId, request_id: run.run_id, source_name: sourceName, opportunities: [record],
-          } }).abortSignal(AbortSignal.timeout(requestBudget(workDeadline)));
-          if (error || data?.accepted_count !== 1) throw new Error("ingestion_failed");
-          const opportunityId = data.accepted[0].opportunity_id;
-          counts.processed_records++;
-          counts.inserted_count += data.inserted_count;
-          counts.updated_count += data.updated_count;
-          counts.duplicate_count += data.duplicate_count;
-          projectedCount += data.inserted_count;
-          if (master?.content?.trim()) {
-            try {
-              const materials = prepareMaterials(record, facts, master, settings);
-              const key = await contentKey(materials);
-              const prepared = await admin.rpc("automation_prepare_artifacts", { p_user_id: userId, p_opportunity_id: opportunityId,
-                p_cv: materials.cv, p_email: materials.email, p_content_key: key }).abortSignal(AbortSignal.timeout(requestBudget(workDeadline)));
-              if (prepared.error) throw new Error("preparation_failed");
-              counts.cvs_generated += prepared.data.cv_created ? 1 : 0;
-              counts.drafts_generated += prepared.data.email_created ? 1 : 0;
-            } catch { errors.push("application_preparation_failed"); }
-          }
-        } catch { errors.push("opportunity_ingestion_failed"); }
+        pending.push(record);
+      }
+      for (let i = 0; i < pending.length; i += PERSIST_CONCURRENCY) {
+        if (Date.now() >= workDeadline) { errors.push("discovery_time_budget_reached"); return; }
+        await Promise.all(pending.slice(i, i + PERSIST_CONCURRENCY).map(persistRecord));
       }
     }
 
@@ -427,7 +439,8 @@ export async function handleDiscovery(request: Request): Promise<Response> {
           if (page.status === "fulfilled") await saveVerified(group[index], page.value);
           else {
             if (importMode) counts.rejected_other++;
-            errors.push("opportunity_source_read_failed");
+            if (group[index].fromSearch) counts.search_source_skipped++;
+            else errors.push("opportunity_source_read_failed");
           }
         }
       }

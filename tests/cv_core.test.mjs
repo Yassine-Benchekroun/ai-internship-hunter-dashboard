@@ -8,7 +8,15 @@ import '../dist/cv-core.js';
 
 const cv = globalThis.AIH_cvCore;
 const here = path.dirname(fileURLToPath(import.meta.url));
-const sample = readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8');
+const sample = readFileSync(path.join(here, 'fixtures/sample_master_cv.tex'), 'utf8').replace(/\r\n/g, '\n');
+
+function runPython(args, opts = {}) {
+  for (const bin of ['python3', 'python']) {
+    const res = spawnSync(bin, ['-X', 'utf8', ...args], opts);
+    if (!res.error && res.status !== 9009) return res;
+  }
+  return { error: new Error('python not available'), status: 1, stdout: '', stderr: '' };
+}
 
 const french = String.raw`\documentclass{article}
 \begin{document}
@@ -171,10 +179,10 @@ test('the schema only allows ids from the master CV', () => {
 });
 
 test('same results as the Python module used for training', (t) => {
-  const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/cv_parity.py'), path.join(here, '../training')], {
+  const py = runPython(['-I', path.join(here, 'fixtures/cv_parity.py'), path.join(here, '../training')], {
     input: JSON.stringify([sample, french, blocks].map((tex) => ({ tex, job, plans }))), encoding: 'utf8'
   });
-  if (py.error || py.status !== 0) { t.skip('python3 not available'); return; }
+  if (py.error || py.status !== 0) { t.skip('python not available'); return; }
   const expected = JSON.parse(py.stdout);
   [sample, french, blocks].forEach((tex, i) => {
     const form = cv.parseMaster(tex);
@@ -197,15 +205,15 @@ test('same results as the Python module used for training', (t) => {
 });
 
 test('teacher plans with fact-check problems are repaired, not thrown away', (t) => {
-  const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/repair_check.py'), path.join(here, '../training'), path.join(here, 'fixtures/sample_master_cv.tex')], { encoding: 'utf8' });
-  if (py.error) { t.skip('python3 not available'); return; }
+  const py = runPython(['-I', path.join(here, 'fixtures/repair_check.py'), path.join(here, '../training'), path.join(here, 'fixtures/sample_master_cv.tex')], { encoding: 'utf8' });
+  if (py.error) { t.skip('python not available'); return; }
   assert.equal(py.status, 0, py.stderr);
   assert.equal(py.stdout.trim(), 'ok');
 });
 
 test('training job postings are normalised, varied and reproducible', (t) => {
-  const py = spawnSync('python3', ['-I', path.join(here, 'fixtures/jobsources_check.py'), path.join(here, '../training')], { encoding: 'utf8' });
-  if (py.error) { t.skip('python3 not available'); return; }
+  const py = runPython(['-I', path.join(here, 'fixtures/jobsources_check.py'), path.join(here, '../training')], { encoding: 'utf8' });
+  if (py.error) { t.skip('python not available'); return; }
   assert.equal(py.status, 0, py.stderr);
   assert.equal(py.stdout.trim(), 'ok');
 });

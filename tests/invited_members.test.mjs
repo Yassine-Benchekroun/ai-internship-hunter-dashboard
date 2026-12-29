@@ -52,5 +52,5 @@ test('admin invite function requires an admin and registers through the service 
   assert.match(source, /inviteUserByEmail/);
   assert.match(source, /automation_register_member/);
   const config = await readFile('supabase/config.toml', 'utf8');
-  assert.match(config, /\[functions\.admin-members\]\nverify_jwt = true/);
+  assert.match(config, /\[functions\.admin-members\]\r?\nverify_jwt = true/);
 });

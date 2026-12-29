@@ -386,3 +386,36 @@ test('scoring reads the approved Master CV: engineering cycle is master level, i
   // R is a language, not the R in R&D.
   assert.equal(scoreOpportunity({ position: 'AI Intern', description: 'Join our R&D team.', requirements: [] }, facts, master).score_breakdown.explanation.technical.requested.includes('R'), false);
 });
+
+test('concurrent persistence saves a full batch of postings and prepares artifacts accurately', async () => {
+  const postings = Array.from({ length: 12 }, (_, i) => ({
+    ...job,
+    title: `Machine Learning Research Intern ${i}`,
+    url: `https://careers.example.org/jobs/batch-${i}`,
+  }));
+  const { result, fixture } = await runDiscovery({ target: 12, daily: 0, previous: [], postings });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.counts.inserted_count, 12);
+  assert.equal(result.counts.processed_records, 12);
+  assert.equal(fixture.ingested.length, 12);
+  assert.equal(fixture.prepared.length, 12);
+  assert.deepEqual(result.errors, []);
+});
+
+test('search candidates are tagged fromSearch and use tighter per-page timeout without polluting approved errors', async () => {
+  const errors = [];
+  const yielded = [];
+  for await (const batch of boundaries.candidateSources({ search_queries: ['AI intern France'] }, errors, {
+    deadline: Date.now() + 10000,
+    searchKey: 'test-key',
+    searcher: async () => ['https://blocked.example.org/posting-1', 'https://blocked.example.org/posting-2'],
+  })) yielded.push(...batch);
+  assert.equal(yielded.length, 2);
+  assert.ok(yielded.every((item) => item.fromSearch === true));
+  let observedMax = null;
+  await boundaries.timedFetchText(source, {}, Date.now() + 20000, async (_url, _headers, opts) => {
+    observedMax = opts.timeoutMs;
+    return '{}';
+  }, Date.now, undefined, 4500);
+  assert.ok(observedMax <= 4500 && observedMax >= 1);
+});

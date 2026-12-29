@@ -101,7 +101,9 @@ test('model helpers', async () => {
   await assert.rejects(askModel([], {}, { model: 'm', fetchImpl: loops }), (e) => e.code === 'model_cut_off');
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0].options.num_predict, 2000);
-  assert.ok(bodies[1].options.repeat_penalty > 1 && bodies[1].options.temperature > bodies[0].options.temperature);
+  assert.ok(bodies[1].options.repeat_penalty >= 1.25 && bodies[1].options.temperature > bodies[0].options.temperature);
+  assert.equal(bodies[1].options.num_predict, 3000);
+  assert.equal(bodies[1].options.repeat_last_n, 128);
   let n = 0;
   const once = async () => ({ ok: true, json: async () => (n++ ? { done_reason: 'stop', message: { content: '{"entries":[]}' } } : { done_reason: 'length', message: { content: '{"en' } }) });
   assert.deepEqual(await askModel([], {}, { model: 'm', fetchImpl: once }), { entries: [] });

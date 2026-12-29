@@ -82,8 +82,11 @@ export function thinkOption(model) {
 // e.g. out of memory), model_unavailable (Ollama not reachable),
 // model_cut_off (hit the token limit twice), model_bad_json.
 // Real answers take 650 to 1,200 tokens; a cap of 2,000 stops a looping
-// answer early enough for the retry to fit in the model's time limit.
+// answer early enough for the retry to fit in the model's time limit. If an
+// answer is cut off at the limit, the retry raises the cap and strengthens the
+// repetition penalty so both long valid plans and mild loops recover cleanly.
 export const MAX_ANSWER_TOKENS = 2000;
+export const RETRY_ANSWER_TOKENS = 3000;
 
 // POST to Ollama without fetch's built-in timeouts. Node's fetch gives up
 // after 5 minutes without response headers, and Ollama sends none until a
@@ -114,7 +117,13 @@ export async function askModel(messages, schema, { model, timeoutMs = 15 * 60 * 
     if (left <= 0) throw new JobError('model_timeout');
     const options = attempt === 0
       ? { temperature: 0.2, num_ctx: 8192, num_predict: MAX_ANSWER_TOKENS }
-      : { temperature: 0.6, repeat_penalty: 1.15, num_ctx: 8192, num_predict: MAX_ANSWER_TOKENS };
+      : {
+          temperature: 0.6,
+          repeat_penalty: last === 'model_cut_off' ? 1.25 : 1.15,
+          repeat_last_n: 128,
+          num_ctx: 8192,
+          num_predict: last === 'model_cut_off' ? RETRY_ANSWER_TOKENS : MAX_ANSWER_TOKENS
+        };
     let response, data;
     try {
       response = await fetchImpl(`${OLLAMA}/api/chat`, {
